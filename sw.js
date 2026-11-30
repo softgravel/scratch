@@ -6,7 +6,9 @@
 // TikTok's video server lets pages read the bytes (Access-Control-Allow-Origin: *) but hides Content-Range, so the total
 // size comes from Content-Length of a request without a range, and Content-Range is written here.
 // Older releases never ask for v?… addresses, so going back to one is harmless while this worker stays installed.
-const VERSION = 'sw-52';
+const VERSION = 'sw-53';
+// v53: a start can be smaller than 1 MB (`head` per item: a resting grid's tiles get 384 KB in 'few' mode, enough for the
+// first picture and a few seconds); the rest of a video is then fetched from wherever its stored part ends.
 // v49 (v47 froze ~6 s in on Ian's phone, Nov 21 night: the rest of a video was asked for only when the player ran out of
 // the stored 1 MB, and TikTok then took 3-7 s): when the app says a video is on screen (and which is next), the rest
 // of each (the next 3 MB) is fetched at once into a growing buffer, and the player's requests are answered from it as it
@@ -30,14 +32,15 @@ async function stored(id) {
 function remember(id, buf) { mem.delete(id); mem.set(id, buf); while (mem.size > 8) mem.delete(mem.keys().next().value); }
 async function storedIds() { const c = await caches.open(CACHE); return (await c.keys()).map(r => decodeURIComponent(r.url.split('/__start/')[1] || '')).filter(Boolean); }
 
-async function fetchStart(id, u) {
+async function fetchStart(id, u, head) {
+  const H = Math.max(65536, Math.min(HEAD, +head || HEAD));
   const t0 = Date.now();
   const r = await fetch(u, { mode: 'cors', credentials: 'omit' });
   if (!r.ok || !r.body) throw new Error('status ' + r.status);
   const total = +(r.headers.get('content-length') || 0), reader = r.body.getReader(), parts = []; let got = 0;
-  while (got < HEAD) { const { done, value } = await reader.read(); if (done) break; parts.push(value); got += value.byteLength; }
+  while (got < H) { const { done, value } = await reader.read(); if (done) break; parts.push(value); got += value.byteLength; }
   try { reader.cancel(); } catch (e) {}
-  const buf = new Uint8Array(Math.min(got, HEAD)); let o = 0;
+  const buf = new Uint8Array(Math.min(got, H)); let o = 0;
   for (const p of parts) { const take = Math.min(p.byteLength, buf.byteLength - o); if (take <= 0) break; buf.set(p.subarray(0, take), o); o += take; }
   const m = { total: total || buf.byteLength, final: r.url && r.url !== u ? r.url : '' };
   const c = await caches.open(CACHE);
@@ -49,9 +52,9 @@ async function fetchStart(id, u) {
 async function tell(msg) { for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage(msg); }
 function pump() {
   while (busy < LANES && queue.length) {
-    const { id, u } = queue.shift(); busy++;
+    const { id, u, head } = queue.shift(); busy++;
     (async () => {
-      try { if (!(await stored(id))) { const x = await fetchStart(id, u); tell({ op: 'stored', id, ms: x.ms, total: x.total }); } else tell({ op: 'stored', id, ms: 0 }); }
+      try { if (!(await stored(id))) { const x = await fetchStart(id, u, head); tell({ op: 'stored', id, ms: x.ms, total: x.total }); } else tell({ op: 'stored', id, ms: 0 }); }
       catch (e) { tell({ op: 'failed', id, err: String(e).slice(0, 80) }); }
       finally { busy--; pump(); }
     })();
@@ -60,7 +63,7 @@ function pump() {
 self.addEventListener('message', (e) => {
   const d = e.data || {};
   if (d.op === 'prepare') { queue = (d.items || []).filter(x => x && x.id && x.u); pump(); }       // a new list replaces the old one: videos passed by are dropped
-  else if (d.op === 'focus') (d.items || []).forEach(x => x && x.id && x.u && tailFrom(x.id, x.u, HEAD).catch(() => {}));
+  else if (d.op === 'focus') (d.items || []).forEach(x => x && x.id && x.u && stored(x.id).then(s => tailFrom(x.id, x.u, s ? s.buf.byteLength : HEAD)).catch(() => {}));   // v53: from where its start ends
   else if (d.op === 'list') storedIds().then(ids => e.source && e.source.postMessage({ op: 'list', ids, version: VERSION }));
   else if (d.op === 'clear') caches.delete(CACHE).then(() => { mem.clear(); meta.clear(); e.source && e.source.postMessage({ op: 'list', ids: [], version: VERSION }); });
 });
