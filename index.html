@@ -441,7 +441,7 @@
   ['loadstart', 'play', 'playing', 'volumechange'].forEach(t => document.addEventListener(t, (e) => { if (e.target instanceof HTMLMediaElement) hush(e.target); }, true));
   window.__audible = () => [...document.querySelectorAll('video, audio')].filter(v => !MD.get.call(v) && VD.get.call(v) > 0 && !v.paused).length;
 })();
-var APP_VERSION = 53, APP_BUILT = 'Nov 30 1:14 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 54, APP_BUILT = 'Nov 30 1:28 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -2549,7 +2549,7 @@ const STARTS = (() => {
   function url(id) { id = String(id); if (!ok() || !have.has(id)) return null; const u = redirOf(cacheGet(id)); if (!u) return null;
     const a = 'v?id=' + encodeURIComponent(id) + '&u=' + encodeURIComponent(u); return _deadLink.has(a) ? null : a; }
   // v53: returns the ids it covers (stored already or now queued), so warm-ups skip them: the worker's own request IS the
-  // warm-up, and doing both only split the bandwidth. `head`: bytes to keep (default 1 MB; grids in 'few' mode 384 KB).
+  // warm-up, and doing both only split the bandwidth. `head`: bytes to keep (default 1 MB; grids in 'few' mode 640 KB, v54).
   function prepare(ids, head) { if (!ok()) return []; const items = [], cov = [];
     ids.forEach(id => { id = String(id); if (isGone(id) || items.some(x => x.id === id)) return; if (have.has(id)) { cov.push(id); return; }
       const u = redirOf(cacheGet(id)); if (u) { items.push(head ? { id, u, head } : { id, u }); cov.push(id); } });
@@ -2564,7 +2564,9 @@ const STARTS = (() => {
     // apart): a quick flicker passes those videos anyway, so only the ones never reached cost extra. v53: a resting grid's
     // visible tiles all get a start (in 'few' mode a 384 KB one: Ian's phone, Nov 22-29: grid tap -> moving 1.2 s median
     // from TikTok, 0.15-0.23 s from a stored start; only 4 tiles had one).
-    depth: () => mode === 'full' ? 25 : (quick() ? 10 : 4), grid: () => 18, gridHead: () => mode === 'full' ? 0 : 393216, swiped,
+    // v54: 640 KB, not 384 KB: by the library's sizes and lengths 384 KB covers only <= 1.3 s of the 10 % highest-bitrate
+    // videos (median 2.8 s), less than TikTok's slower answers for the rest; 640 KB covers >= 2.2 s for 90 % (median 4.7 s).
+    depth: () => mode === 'full' ? 25 : (quick() ? 10 : 4), grid: () => 18, gridHead: () => mode === 'full' ? 0 : 655360, swiped,
     setMode(m) { mode = m === 'full' ? 'full' : 'few'; try { localStorage.setItem('lookahead', mode); } catch (e) {} } };
 })();
 function pickLink(id, r, tried) {

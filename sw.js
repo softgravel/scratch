@@ -6,8 +6,8 @@
 // TikTok's video server lets pages read the bytes (Access-Control-Allow-Origin: *) but hides Content-Range, so the total
 // size comes from Content-Length of a request without a range, and Content-Range is written here.
 // Older releases never ask for v?… addresses, so going back to one is harmless while this worker stays installed.
-const VERSION = 'sw-53';
-// v53: a start can be smaller than 1 MB (`head` per item: a resting grid's tiles get 384 KB in 'few' mode, enough for the
+const VERSION = 'sw-54';
+// v53: a start can be smaller than 1 MB (`head` per item: a resting grid's tiles get 640 KB in 'few' mode (v54; v53: 384 KB), enough for the
 // first picture and a few seconds); the rest of a video is then fetched from wherever its stored part ends.
 // v49 (v47 froze ~6 s in on Ian's phone, Nov 21 night: the rest of a video was asked for only when the player ran out of
 // the stored 1 MB, and TikTok then took 3-7 s): when the app says a video is on screen (and which is next), the rest
