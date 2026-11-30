@@ -71,6 +71,15 @@
   .cat-tile .count { font-size:12px; color:var(--dim); margin-top:6px; }
   .cat-tile.add { align-items:center; justify-content:center; color:var(--dim); border-style:dashed; }
   .cat-tile.trash { opacity:.72; }
+  /* v55: Instagram links kept (no playback yet) */
+  .cat-tile.ig { border-style:dotted; }
+  .ig-card { max-width:420px; display:flex; flex-direction:column; max-height:86vh; }
+  .ig-list { overflow-y:auto; display:flex; flex-direction:column; gap:8px; margin:10px 0; min-height:0; }
+  .ig-row { display:flex; align-items:center; gap:8px; border-top:1px solid var(--line); padding-top:8px; }
+  .ig-what { flex:1; min-width:0; font-size:14px; }
+  .ig-date { color:var(--dim); }
+  .ig-code { font-size:11px; color:var(--dim); font-family:ui-monospace,Menlo,monospace; overflow-wrap:anywhere; }
+  .ig-row .modal-btn { flex:0 0 auto; padding:6px 10px; font-size:13px; }
   .cat-manage {
     position:absolute; top:6px; right:6px; background:none; border:0;
     color:var(--dim); font-size:16px; line-height:1; padding:6px 8px;
@@ -441,7 +450,7 @@
   ['loadstart', 'play', 'playing', 'volumechange'].forEach(t => document.addEventListener(t, (e) => { if (e.target instanceof HTMLMediaElement) hush(e.target); }, true));
   window.__audible = () => [...document.querySelectorAll('video, audio')].filter(v => !MD.get.call(v) && VD.get.call(v) > 0 && !v.paused).length;
 })();
-var APP_VERSION = 54, APP_BUILT = 'Nov 30 1:28 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 55, APP_BUILT = 'Nov 30 3:44 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -628,7 +637,7 @@ const SHARED_CAT = 'Shared with me';
    releases never read or write this key, so rolling back cannot damage it, and gallery-state
    keeps its format. Mirrored to IndexedDB like the main state, and included in backup files. */
 let X = (() => { try { return JSON.parse(localStorage.getItem('gallery-x') || 'null'); } catch (e) { return null; } })() || {};
-function normX() { if (!X || typeof X !== 'object') X = {}; X.from = X.from || {}; X.parents = X.parents || {}; X.saved = X.saved || {}; }
+function normX() { if (!X || typeof X !== 'object') X = {}; X.from = X.from || {}; X.parents = X.parents || {}; X.saved = X.saved || {}; X.ig = X.ig || {}; }
 normX();
 function saveX() { const j = JSON.stringify(X); try { localStorage.setItem('gallery-x', j); } catch (e) {} LIB.putSnapAs('gallery-x', j); }
 // v11: subcategories. Categories stay a flat list of unique names in gallery-state (older
@@ -669,15 +678,15 @@ function setSender(id, name) {
 // added (with the video's thumbnail as confirmation) and from the organize sheet to change it.
 function senderModal(id, justAdded) {
   closeOverlays();
-  const cur = senderOf(id), ppl = people();
+  const cur = senderOf(id), ppl = people(), isIg = String(id).indexOf('ig:') === 0;
   const b = document.createElement('div'); b.className = 'modal-backdrop'; b.id = 'senderModal';
-  b.innerHTML = '<div class="modal-card"><div class="sender-top"><div class="sender-thumb"><img alt=""></div><div>' +
-    '<div class="modal-title">' + (justAdded ? 'Added to “Shared with me”' : 'Who sent it?') + '</div>' +
+  b.innerHTML = '<div class="modal-card"><div class="sender-top">' + (isIg ? '' : '<div class="sender-thumb"><img alt=""></div>') + '<div>' +
+    '<div class="modal-title">' + (justAdded ? (isIg ? 'Instagram link kept' : 'Added to “Shared with me”') : 'Who sent it?') + '</div>' +
     '<div class="modal-message" style="margin:0">' + (justAdded ? 'Who sent it?' : (cur ? 'Now: ' + esc(cur) : 'Not set')) + '</div></div></div>' +
     '<div class="chips">' + ppl.map((p, i) => '<button class="chip' + (p.name === cur ? ' on' : '') + '" data-i="' + i + '">' + esc(p.name) + '</button>').join('') + '</div>' +
     '<div class="modal-actions"><button class="modal-btn" id="sndSkip">' + (cur && !justAdded ? 'No one' : 'Skip') + '</button><button class="modal-btn primary" id="sndNew">New person</button></div></div>';
   document.body.appendChild(b);
-  bindThumb(b.querySelector('img'), id, () => 0, () => {});
+  if (!isIg) bindThumb(b.querySelector('img'), id, () => 0, () => {});
   b.onclick = (e) => { if (e.target === b) closeOverlays(); };
   b.querySelectorAll('.chip').forEach(c => { c.onclick = () => { setSender(id, ppl[+c.dataset.i].name); closeOverlays(); toast('From ' + ppl[+c.dataset.i].name); }; });
   b.querySelector('#sndSkip').onclick = () => { if (cur && !justAdded) setSender(id, ''); closeOverlays(); };
@@ -703,12 +712,49 @@ function addSharedVideo(id) {
   setTimeout(() => senderModal(id, true), 60);      // after the paste dialog has closed itself
   return true;
 }
+// v55: Instagram links (SPEC 'Instagram videos', PLAN-NOV15 section 3). There is no way to play them yet, so they are
+// KEPT rather than dropped: in gallery-x under X.ig = { code: {kind, url, at} } (a separate key that every TikTok code path
+// ignores; backups carry it), with the sender in X.from['ig:' + code]. Listed from an Instagram tile on Home.
+function igParse(u) {
+  const m = /instagram\.com\/(?:[A-Za-z0-9_.]+\/)?(reels?|p|tv)\/([A-Za-z0-9_-]{3,64})/i.exec(String(u || '')); if (!m) return null;
+  const kind = /^reel/i.test(m[1]) ? 'reel' : m[1].toLowerCase(); return { kind, code: m[2], url: 'https://www.instagram.com/' + kind + '/' + m[2] + '/' };
+}
+function addInstagram(ig, from) {
+  const isNew = !X.ig[ig.code];
+  if (isNew) X.ig[ig.code] = { kind: ig.kind, url: ig.url, at: Date.now() };
+  if (from && !X.from['ig:' + ig.code]) X.from['ig:' + ig.code] = from;
+  saveX(); return isNew;
+}
+const IG_KIND = { reel: 'Reel', p: 'Post', tv: 'Video' };
+function igSheet() {
+  closeOverlays();
+  const rows = Object.keys(X.ig).map(code => Object.assign({ code }, X.ig[code])).sort((a, b) => b.at - a.at);
+  const b = document.createElement('div'); b.className = 'modal-backdrop'; b.id = 'igSheet';
+  b.innerHTML = '<div class="modal-card ig-card"><div class="modal-title">Instagram links (' + rows.length + ')</div>' +
+    '<div class="modal-message">Kept from links you were sent. They can\'t be played in the app yet; they\'re saved so nothing is lost, and they come along in backups.</div>' +
+    '<div class="ig-list">' + rows.map(r => '<div class="ig-row" data-code="' + esc(r.code) + '"><div class="ig-what"><b>' + (IG_KIND[r.kind] || 'Post') + '</b>' +
+      (X.from['ig:' + r.code] ? ' · from ' + esc(X.from['ig:' + r.code]) : '') + '<span class="ig-date"> · kept ' + esc(new Date(r.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })) + '</span><div class="ig-code">' + esc(r.code) + '</div></div>' +
+      '<button class="modal-btn ig-copy">Copy link</button><button class="modal-btn ig-del">Remove</button></div>').join('') + '</div>' +
+    '<div class="modal-actions"><button class="modal-btn primary" id="igDone">Done</button></div></div>';
+  document.body.appendChild(b);
+  b.onclick = (e) => { if (e.target === b) closeOverlays(); };
+  b.querySelector('#igDone').onclick = () => closeOverlays();
+  b.querySelectorAll('.ig-row').forEach(row => {
+    const code = row.dataset.code;
+    row.querySelector('.ig-copy').onclick = () => { const u = (X.ig[code] || {}).url || ''; try { navigator.clipboard.writeText(u).then(() => toast('Link copied'), () => toast(u)); } catch (e) { toast(u); } };
+    row.querySelector('.ig-del').onclick = () => confirmModal({ title: 'Remove this Instagram link?', confirmLabel: 'Remove', destructive: true, message: 'It is only kept here; nothing else changes.',
+      onConfirm: () => { delete X.ig[code]; delete X.from['ig:' + code]; saveX(); renderHome(); if (Object.keys(X.ig).length) igSheet(); else closeOverlays(); toast('Removed'); } });
+  });
+}
 // Accepts any TikTok link the user pastes/shares. If the numeric id is in the
 // URL we use it directly; otherwise (short vt.tiktok.com/... links) we ask the
 // resolver to expand it. Files the result into "Shared with me".
 function addSharedLink(raw, onDone) {
   raw = String(raw || '').trim();
   if (!raw) { onDone && onDone(false); return; }
+  const ig = igParse(raw);                                       // v55: an Instagram link is kept, never sent to the resolver
+  if (ig) { const isNew = addInstagram(ig); toast(isNew ? 'Instagram link kept (it can\'t be played here yet)' : 'Already kept with your Instagram links');
+    if (isNew) setTimeout(() => senderModal('ig:' + ig.code, true), 60); onDone && onDone(true); return; }
   const direct = raw.match(/\/video\/(\d+)/) || raw.match(/^(\d{6,25})$/);
   if (direct) { const ch = addSharedVideo(direct[1]); startHarvest(); onDone && onDone(ch); return; }
   toast('Reading shared link…');
@@ -1149,6 +1195,10 @@ function renderHome() {
     t.querySelector('.cat-manage').onclick = (e) => { e.stopPropagation(); manageCategory(cat); };
     grid.appendChild(t);
   });
+  const nIg = Object.keys(X.ig || {}).length;                      // v55: Instagram links kept so far
+  if (nIg) { const t = document.createElement('div'); t.className = 'cat-tile ig'; t.id = 'igTile';
+    t.innerHTML = '<div class="name">Instagram</div><div class="count">' + nIg + ' kept  ·  no playback yet</div>'; t.onclick = igSheet; grid.appendChild(t); }
+  linksHealthSoon();
   const add = document.createElement('div');
   add.className = 'cat-tile add';
   add.textContent = '+ New Category';
@@ -1162,7 +1212,7 @@ document.getElementById('homeSearch').onclick = () => { gridStack = []; openGrid
 document.getElementById('addLinkBtn').onclick = () => {
   inputModal({
     title: 'Add a shared link',
-    placeholder: 'Paste a TikTok link…',
+    placeholder: 'Paste a TikTok or Instagram link…',
     confirmLabel: 'Add',
     onSubmit: (val) => addSharedLink(val, (changed) => { if (changed) renderHome(); })
   });
@@ -3411,8 +3461,22 @@ async function importLinks(blob) {
   cacheDirty = true;
   if (KV.ok) for (let i = 0; i < puts.length; i += 400) { try { await KV.write('rv', puts.slice(i, i + 400), []); } catch (e) {} }
   try { localStorage.setItem('links-made', String(made)); } catch (e) {}
-  return { links: n, gone, stale, made };
+  // v55: early warning (SPEC 'Resilience to TikTok changes'): how many videos this list carries, against the best seen
+  const listed = (j.items || []).filter(r => !r[3] && (r[1] || r[2] || (Array.isArray(r[5]) && r[5].length))).length;
+  try { const best = Number(localStorage.getItem('links-best')) || 0; if (listed > best) localStorage.setItem('links-best', String(listed)); localStorage.setItem('links-listed', String(listed)); } catch (e) {}
+  linksHealth();
+  return { links: n, gone, stale, made, listed };
 }
+// v55: a stale or shrunken link list means the Mac's 6-hourly refresh stopped (Mac off or asleep) or its lookups fail
+// (TikTok changed its link service). Old redirect links keep working for about a month, so this warns early.
+function linksHealth() {
+  const age = linksAge(); let listed = 0, best = 0; try { listed = Number(localStorage.getItem('links-listed')) || 0; best = Number(localStorage.getItem('links-best')) || 0; } catch (e) {}
+  if (age > 72) showNotice('links', 'Video links were last refreshed ' + Math.round(age / 24) + ' days ago: the Mac that refreshes them every 6 hours may be off or asleep. Old links keep working for about a month, then videos fall back to the slower source.');
+  else if (best >= 200 && listed < 0.5 * best) showNotice('links', 'The Mac refreshed only ' + listed + ' of the usual ' + best + ' video links: TikTok may have changed its link service. Older links keep working for about a month.');
+  else clearNotice('links');
+}
+let _linksHealthAt = 0;
+function linksHealthSoon() { if (Date.now() - _linksHealthAt < 600000) return; _linksHealthAt = Date.now(); setTimeout(linksHealth, 0); }
 function linksAge() { let m = 0; try { m = Number(localStorage.getItem('links-made')) || 0; } catch (e) {} return m ? (Date.now() - m) / 3600e3 : -1; }
 async function runPackOrLinks(file) {
   const head = await file.slice(0, 8).text();
@@ -3477,19 +3541,20 @@ function parseImport(text) {
   try { const j = JSON.parse(text); const arr = Array.isArray(j) ? j : (j && Array.isArray(j.items) ? j.items : null);
     if (arr) { from = (j && typeof j.from === 'string') ? j.from.trim().slice(0, 40) : ''; raw = arr.map(e => typeof e === 'string' ? e : String((e && (e.url || e.id)) || '')); } } catch (e) {}
   if (!raw.length) { const m = /^\s*from:\s*(.+)$/im.exec(text); if (m) from = m[1].trim().slice(0, 40); raw = text.match(/https?:\/\/[^\s"'<>]+|\b\d{17,20}\b/g) || []; }
-  const ids = [], shorts = []; let ig = 0, bad = 0; const seen = new Set();
+  const ids = [], shorts = [], igs = []; let ig = 0, bad = 0; const seen = new Set();
   raw.forEach(u => {
     u = String(u).trim(); if (!u || seen.has(u)) return; seen.add(u);
     let m = /(?:\/video\/|\/photo\/|\/v\/)(\d{15,20})/.exec(u) || /^(\d{15,20})$/.exec(u);
     if (m) { if (!ids.includes(m[1])) ids.push(m[1]); return; }
     if (/^https?:\/\/(vm|vt)\.tiktok\.com\/\w+|^https?:\/\/(www\.)?tiktok\.com\/t\/\w+/i.test(u)) { shorts.push(u.replace(/[).,]+$/, '')); return; }
-    if (/instagram\.com\/(reel|reels|p|tv)\//i.test(u)) { ig++; return; }
+    const g = igParse(u); if (g) { if (!igs.some(x => x.code === g.code)) igs.push(g); ig++; return; }
     if (/tiktok/i.test(u)) bad++;
   });
-  return { from, ids, shorts, ig, bad };
+  return { from, ids, shorts, ig, igs, bad };
 }
 async function runImport(p, onProgress) {
-  const res = { added: 0, already: 0, deletedForGood: 0, unreadable: p.bad, instagram: p.ig, labelled: 0, from: p.from };
+  const res = { added: 0, already: 0, deletedForGood: 0, unreadable: p.bad, instagram: 0, igAlready: 0, labelled: 0, from: p.from };
+  (p.igs || []).forEach(g => { if (addInstagram(g, p.from)) res.instagram++; else res.igAlready++; });     // v55: kept, not dropped
   const ids = p.ids.slice();
   for (let i = 0; i < p.shorts.length; i++) {                 // short links: ask the resolver, politely
     if (onProgress) onProgress('Reading short link ' + (i + 1) + ' of ' + p.shorts.length);
@@ -3505,16 +3570,16 @@ async function runImport(p, onProgress) {
     fresh.push({ id, date: now, category: SHARED_CAT }); if (p.from) X.from[id] = p.from; res.added++;
   });
   if (fresh.length) { state.items = fresh.concat(state.items); if (!state.categories.includes(SHARED_CAT)) state.categories.unshift(SHARED_CAT); }
-  if (res.added || res.labelled) { flushSave(true); saveX(); renderHome(); }
+  if (res.added || res.labelled || res.instagram) { flushSave(true); saveX(); renderHome(); }
   return res;
 }
 function importList(text) {
   const p = parseImport(text);
-  if (!p.ids.length && !p.shorts.length) { toast(p.ig ? 'Only Instagram links in there; those are not supported yet' : 'No TikTok links found in that'); return; }
+  if (!p.ids.length && !p.shorts.length && !(p.igs || []).length) { toast('No TikTok or Instagram links found in that'); return; }
   const pm = progressModal('Importing links'); pm.set((p.ids.length + p.shorts.length) + ' links found…');
   runImport(p, t => pm.set(t)).then(r => { pm.close();
     infoModal('Links imported' + (r.from ? ' from ' + r.from : ''), 'Added to “Shared with me”: ' + r.added + '\nAlready in your library: ' + r.already + (r.labelled ? ' (' + r.labelled + ' now marked as sent by ' + r.from + ')' : '') +
-      (r.deletedForGood ? '\nDeleted for good earlier, left out: ' + r.deletedForGood : '') + (r.instagram ? '\nInstagram links, not supported yet: ' + r.instagram : '') + (r.unreadable ? '\nCould not be read: ' + r.unreadable : '')); })
+      (r.deletedForGood ? '\nDeleted for good earlier, left out: ' + r.deletedForGood : '') + (r.instagram || r.igAlready ? '\nInstagram links kept (can\'t be played here yet): ' + r.instagram + (r.igAlready ? ' new, ' + r.igAlready + ' already kept' : '') : '') + (r.unreadable ? '\nCould not be read: ' + r.unreadable : '')); })
     .catch(() => { pm.close(); toast('Import failed'); });
 }
 
