@@ -440,17 +440,21 @@
 // element stays really muted at volume 0 whatever the app asks (the app still sees the values it set, so it behaves as
 // usual), TikTok's own player (cross-origin, so it cannot be silenced) is never used, and only the link list is loaded
 // from the library (not the 121 MB of covers). Off unless asked for; never set by the app itself.
-(() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
-  if (!on) return; window.__hush = true;
+// v56: also callable while the app runs (the in-app phone test turns it on for its own run; a reload ends it).
+window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = true;
   const MD = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'muted'), VD = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume');
   const hush = (v) => { try { MD.set.call(v, true); VD.set.call(v, 0); } catch (e) {} };
   Object.defineProperty(HTMLMediaElement.prototype, 'muted', { configurable: true, get() { return this.__wantMuted === undefined ? MD.get.call(this) : this.__wantMuted; }, set(x) { this.__wantMuted = !!x; hush(this); } });
   Object.defineProperty(HTMLMediaElement.prototype, 'volume', { configurable: true, get() { return this.__wantVol === undefined ? 1 : this.__wantVol; }, set(x) { this.__wantVol = x; hush(this); } });
   const P = HTMLMediaElement.prototype.play; HTMLMediaElement.prototype.play = function () { hush(this); return P.apply(this, arguments); };
   ['loadstart', 'play', 'playing', 'volumechange'].forEach(t => document.addEventListener(t, (e) => { if (e.target instanceof HTMLMediaElement) hush(e.target); }, true));
+  document.querySelectorAll('video, audio').forEach(hush);
   window.__audible = () => [...document.querySelectorAll('video, audio')].filter(v => !MD.get.call(v) && VD.get.call(v) > 0 && !v.paused).length;
-})();
-var APP_VERSION = 55, APP_BUILT = 'Nov 30 3:44 AM';   // stamped by _dev/tools/release.py
+  return 'on';
+};
+(() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
+  if (on) window.__hushOn(); })();
+var APP_VERSION = 56, APP_BUILT = 'Dec 2 1:47 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -2578,6 +2582,9 @@ let _pickN = 0;
 // Not registered under the Mac tests unless a test asks for it (window.__swTest), so the older tests keep testing v46.
 const STARTS = (() => {
   const have = new Set(); let on = false; const swipes = [];
+  // v56: Ian's Nov 30 use: one video's start was asked for 7 times in 40 s, each refused with 404 (the link is dead). A
+  // refused link (4xx) is not asked for again this session, any other failure at most twice; the player's own links still apply.
+  const failN = new Map();
   function swiped() { swipes.push(performance.now()); if (swipes.length > 4) swipes.shift(); }
   function quick() { if (swipes.length < 4) return false; const now = performance.now(); if (now - swipes[3] > 4000) return false;
     for (let i = 1; i < 4; i++) if (swipes[i] - swipes[i - 1] > 1500) return false; return true; }
@@ -2589,7 +2596,8 @@ const STARTS = (() => {
       if (d.op === 'list') { have.clear(); (d.ids || []).forEach(id => have.add(String(id))); on = true; }
       else if (d.op === 'dropped') have.delete(String(d.id));             // v52: the oldest start was removed (cap)
       else if (d.op === 'stored') have.add(String(d.id));                 // not logged: up to 10 per swipe would crowd out the rest
-      else if (d.op === 'failed') DIAG.note(d.id, 'storing its start failed: ' + d.err, null, 'st'); });
+      else if (d.op === 'failed') { const id = String(d.id), n = (failN.get(id) || 0) + 1; failN.set(id, /status 4\d\d/.test(d.err || '') ? 9 : n);
+        DIAG.note(d.id, 'storing its start failed: ' + d.err + (failN.get(id) >= 2 ? ' (not asked again this session)' : ''), null, 'st'); } });
     const ask = () => { if (sw.controller) sw.controller.postMessage({ op: 'list' }); };
     sw.register('sw.js', { scope: './', updateViaCache: 'none' }).then(() => sw.ready).then(() => {
       if (sw.controller) ask(); else sw.addEventListener('controllerchange', ask, { once: true });
@@ -2601,7 +2609,7 @@ const STARTS = (() => {
   // v53: returns the ids it covers (stored already or now queued), so warm-ups skip them: the worker's own request IS the
   // warm-up, and doing both only split the bandwidth. `head`: bytes to keep (default 1 MB; grids in 'few' mode 640 KB, v54).
   function prepare(ids, head) { if (!ok()) return []; const items = [], cov = [];
-    ids.forEach(id => { id = String(id); if (isGone(id) || items.some(x => x.id === id)) return; if (have.has(id)) { cov.push(id); return; }
+    ids.forEach(id => { id = String(id); if (isGone(id) || items.some(x => x.id === id) || (failN.get(id) || 0) >= 2) return; if (have.has(id)) { cov.push(id); return; }
       const u = redirOf(cacheGet(id)); if (u) { items.push(head ? { id, u, head } : { id, u }); cov.push(id); } });
     sw.controller.postMessage({ op: 'prepare', items }); return cov; }
   // v49: the video now on screen and the next one: the worker fetches the rest of each at once (v47 waited until the
@@ -3668,6 +3676,7 @@ document.getElementById('libBtn').onclick = () => {
       onClick: () => { STARTS.setMode(STARTS.mode() === 'full' ? 'few' : 'full'); toast(STARTS.mode() === 'full' ? 'Looking 10 videos ahead (more data)' : 'Looking a few videos ahead (saves data)'); } },   // v47
     { label: 'Keep playing when the app is closed: ' + (bgPlay ? 'on' : 'off'), onClick: () => { setBgPlay(!bgPlay); toast(bgPlay ? 'Videos keep playing when the app is closed' : 'Videos stop when the app is closed'); } },   // v44
     { label: 'App status', onClick: appStatus },
+    { label: 'Phone test (silent, about 1 minute; results go to the Mac)', onClick: () => PHONETEST.ask() },     // v56
     { label: 'Share diagnostics (a small text file)', onClick: () => DIAG.share() }
   ]});
 };
@@ -3824,7 +3833,119 @@ const DIAGSEND = (() => {
   setTimeout(() => send(false), 8000);                                    // what the last session left (its events are still in the log)
   setInterval(() => { if (!document.hidden && Date.now() - last > 170000) send(false); }, 30000);
   document.addEventListener('visibilitychange', () => { if (document.hidden) send(true); });
-  return { send, keys, state: () => ({ last, since: localStorage.getItem(SENT) }) };
+  // v56: any object (the phone test's results), split so each message stays under the relay's size limit
+  async function sendObj(obj, tag) { if (!base()) return 0; const k = await keys().catch(() => null); if (!k) return 0;
+    const js = JSON.stringify(obj), meta = { v: APP_VERSION, dev: dev(), at: Date.now() }; let size = 6000, parts;
+    for (;;) { parts = []; for (let i = 0; i < js.length; i += size) parts.push(js.slice(i, i + size));
+      const bodies = []; let fits = true;
+      for (let i = 0; i < parts.length; i++) { const b = await seal(k, Object.assign({ [tag]: { i, n: parts.length, s: parts[i] } }, meta)); if (b.length > MAX) { fits = false; break; } bodies.push(b); }
+      if (fits) { for (const b of bodies) await post(k, b, false); return bodies.length; }
+      if (size <= 500) return 0; size = Math.floor(size / 2); } }
+  return { send, sendObj, keys, state: () => ({ last, since: localStorage.getItem(SENT) }) };
+})();
+
+/* ---- v56: a phone test that needs no cable (Ian, Dec 2: 'is there any way you could do effective phone tests without
+   cable'). Library & backup -> 'Phone test'. The cable runs (_dev/tools/m4/hs_run.py) drove the Home Screen app from
+   the Mac through Web Inspector; this is the same run built into the app, so one tap starts it and the results reach the
+   Mac through the encrypted diagnostics relay (DIAGSEND; nothing is sent without the library code). Silent throughout
+   (v41's silent mode, turned on in place; the reload at the end turns it off). Same small set of videos every time (30
+   from All Videos, from an anchor kept in 'phonetest-anchor'; at most ~35 videos touched with the look-ahead), at the
+   pace the cable runs used. Three parts: (1) a resting grid, then 3 tile taps; (2) 16 swipes from a 4th tile; (3) two
+   2 s holds for 2x, the picture's time traced every frame. Any real touch, or leaving the app, stops it at once.
+   Synthetic touches are not user gestures, so 'sound refused' cannot be tested this way (the opening tap primes sound). */
+const PHONETEST = (() => {
+  let run = null;
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const nowT = () => Math.round(performance.now());
+  function probe() { const el = slotEls['0'], v = el && el._vid; if (!el) return null;
+    const b = v && v.buffered && v.buffered.length ? +v.buffered.end(v.buffered.length - 1).toFixed(2) : 0;
+    return { id: el.dataset.id.slice(-6), idx: curIndex, vid: !!v, same: !!v && el._vidId === el.dataset.id, started: !!(el._dg && el._dg.done),
+      paused: v ? v.paused : null, rs: v ? v.readyState : null, ns: v ? v.networkState : null, ct: v ? +v.currentTime.toFixed(2) : null, buf: b, kind: v ? v._dk || '' : '',
+      official: !!el._official, needsTap: !!el.querySelector('.needs-tap'), userPaused: el.dataset.userPaused === 'true', t: nowT() }; }
+  const ev = (t, x, y) => stage.dispatchEvent(new PointerEvent(t, { pointerId: 7, pointerType: 'touch', isPrimary: true, bubbles: true, cancelable: true, clientX: x, clientY: y }));
+  function drag(frac, ms) { return new Promise(res => { const H = stageHeight(), x = innerWidth / 2, y0 = innerHeight * 0.72, D = H * frac;
+    ev('pointerdown', x, y0); const t0 = performance.now(); let early = 0;
+    const step = () => { if (!run || run.stop) { ev('pointercancel', x, y0); res(null); return; }
+      const k = Math.min(1, (performance.now() - t0) / ms), y = y0 - D * k; ev('pointermove', x, y);
+      if (_earlyDir && !early) early = Math.round(performance.now() - t0);
+      if (k < 1) requestAnimationFrame(step); else { ev('pointerup', x, y); res({ early, idx: curIndex, t: nowT() }); } };
+    requestAnimationFrame(step); }); }
+  async function until(f, ms) { const t = performance.now(); while (performance.now() - t < ms) { if (run.stop) return false; try { if (f()) return true; } catch (e) {} await sleep(100); } return false; }
+  async function wait(ms) { const t = performance.now(); while (performance.now() - t < ms) { if (run.stop) throw new Error('stopped'); await sleep(Math.min(100, ms)); } }
+  // one 2 s hold for 2x: the picture's time every frame from 0.5 s before to 1.5 s after
+  async function hold() { const el = slotEls['0'], v = el && el._vid; if (!v) return { none: 1 };
+    const tr = []; let on = true; const t0 = performance.now();
+    const f = () => { if (!on) return; tr.push([Math.round(performance.now() - t0), +v.currentTime.toFixed(3), holding ? 1 : 0, v.paused ? 1 : 0, +(v.playbackRate || 0)]); requestAnimationFrame(f); }; requestAnimationFrame(f);
+    const x = innerWidth / 2, y = innerHeight / 2;
+    await wait(500); ev('pointerdown', x, y); await wait(2200); ev('pointerup', x, y); await wait(1500); on = false;
+    // read it: video seconds per wall second while held (2 = ideal) and after; any step back in time
+    // (a video that ends starts over: that step back is the loop, counted forward, not a jump)
+    const dur = v.duration || 0, step = (i) => { const d = tr[i][1] - tr[i - 1][1]; return dur && d < -(dur - 1.5) ? d + dur : d; };
+    const seg = (a, b) => { let sum = 0, f = -1, l = -1; for (let i = 1; i < tr.length; i++) if (tr[i - 1][0] >= a && tr[i][0] <= b) { sum += step(i); if (f < 0) f = i - 1; l = i; }
+      return f >= 0 ? +(sum / ((tr[l][0] - tr[f][0]) / 1000)).toFixed(2) : null; };
+    let back = 0, maxFreeze = 0, run0 = null;
+    for (let i = 1; i < tr.length; i++) { const d = step(i); if (d < -0.05) back = Math.max(back, -d);
+      if (Math.abs(d) < 0.001) { if (run0 === null) run0 = tr[i - 1][0]; maxFreeze = Math.max(maxFreeze, tr[i][0] - run0); } else run0 = null; }
+    return { id: el.dataset.id.slice(-6), duration: +dur.toFixed(2), rateBefore: seg(0, 450), rateHeld: seg(1000, 2600), rateAfter: seg(2900, 4100), jumpBackS: +back.toFixed(2), longestFreezeMs: maxFreeze, frames: tr.length, trace: tr.filter((r, i) => i % 2 === 0) }; }
+  async function body(R) {
+    const all = liveItems().filter(i => !isGone(i.id)); if (all.length < 40) throw new Error('fewer than 40 videos');
+    let ai = -1; try { const a = localStorage.getItem('phonetest-anchor'); if (a) ai = all.findIndex(i => i.id === a); } catch (e) {}
+    if (ai < 0 || ai > all.length - 30) { ai = Math.min(400, all.length - 30); try { localStorage.setItem('phonetest-anchor', all[ai].id); } catch (e) {} }
+    const set = all.slice(ai, ai + 30); R.anchor = set[0].id.slice(-6); R.anchorIndex = ai;
+    // (1) a resting grid, then 3 tile taps
+    openGrid(set, 'Phone test'); const s0 = STARTS.count(); await wait(6000); R.gridStoredIn6s = STARTS.count() - s0;
+    const tap = async (i) => { const t = document.querySelector('#gridScroll .thumb-tile[data-id="' + set[i].id + '"]'); if (!t) return { i, missing: 1 };
+      t.click(); const p = { i, at1: null, at3: null }; await wait(1000); p.at1 = probe(); await wait(2000); p.at3 = probe(); return p; };
+    for (const i of [0, 4, 8]) { R.taps.push(await tap(i)); document.getElementById('feedBack').click(); await wait(2500); }
+    // (2) 16 swipes from a 4th tile, the cable runs' pace: 0.7 s apart, a 2.5 s rest every 6th
+    R.taps.push(await tap(9));
+    for (let k = 0; k < 16; k++) { const gap = k % 6 !== 5 ? 700 : 2500;
+      await wait(gap / 2); R.probes.push(probe()); await wait(gap / 2);
+      await until(() => !animating && !dragging, 3000); R.swipes.push(await drag(0.28, 80)); }
+    await wait(1500); R.probes.push(probe());
+    // (3) two holds for 2x
+    await wait(1500); R.holds.push(await hold()); await wait(2000); R.holds.push(await hold());
+  }
+  function stopOn(why) { if (run && !run.stop) { run.stop = why; } }
+  const onTouch = (e) => { if (e.isTrusted) stopOn('touched'); };
+  const onHide = () => { if (document.hidden) stopOn('left the app'); };
+  async function start() {
+    if (run) return; const banner = document.createElement('div');
+    banner.id = 'phoneTestBanner'; banner.textContent = 'Phone test running (silent, about 1 minute). Touching the screen stops it.';
+    banner.style.cssText = 'position:fixed;left:0;right:0;top:env(safe-area-inset-top,0);z-index:99999;background:rgba(0,0,0,.75);color:#fff;font:13px -apple-system,sans-serif;padding:8px 12px;text-align:center;pointer-events:none';
+    const R = run = { kind: 'phone-test', v: APP_VERSION, at: Date.now(), clock0: Date.now() - performance.now(), standalone: !!navigator.standalone, ua: navigator.userAgent,
+      online: navigator.onLine !== false, conn: (navigator.connection && navigator.connection.effectiveType) || '', look: STARTS.mode(), storedBefore: STARTS.count(), linksAgeH: Math.round(linksAge()),
+      taps: [], probes: [], swipes: [], holds: [], rec: [], jank: [], frames: 0, stop: null };
+    R.hush = window.__hushOn(); primeAudioOnGesture();          // inside the opening tap, as a real first tap would be
+    const seen0 = { a: new Set(Object.keys(SH.a || {})), s: new Set(Object.keys(SH.s || {})) };
+    document.addEventListener('pointerdown', onTouch, true); document.addEventListener('touchstart', onTouch, true); document.addEventListener('visibilitychange', onHide);
+    try { R.wake = 'no'; if (navigator.wakeLock) { R.wakeLock = await navigator.wakeLock.request('screen'); R.wake = 'on'; } } catch (e) { R.wake = 'refused: ' + (e && e.name); }
+    // media events and frame gaps, as the cable runs recorded them
+    const sid = (v) => { const s = v.closest && v.closest('[data-id]'); return s ? s.dataset.id.slice(-6) : '-'; };
+    const add = (v, what) => { if (run === R && R.rec.length < 1500) R.rec.push([nowT(), sid(v), what, v.readyState, v.networkState, v.paused ? 1 : 0, +v.currentTime.toFixed(2)]); };
+    const onMedia = (e) => { if (e.target instanceof HTMLMediaElement) add(e.target, e.type + (e.type === 'error' && e.target.error ? ' ' + e.target.error.code : '')); };
+    const MEV = ['play', 'playing', 'pause', 'waiting', 'stalled', 'error', 'emptied', 'loadeddata']; MEV.forEach(t => document.addEventListener(t, onMedia, true));
+    let last = performance.now(); const loop = (t) => { if (run !== R) return; R.frames++; const g = t - last; if (g > 25 && R.jank.length < 1500) R.jank.push([Math.round(t), Math.round(g)]); last = t; requestAnimationFrame(loop); }; requestAnimationFrame(loop);
+    closeOverlays(); document.body.appendChild(banner);
+    DIAG.note('', 'TEST RUN start (in-app, silent, ' + (R.standalone ? 'Home Screen app' : 'Safari') + ')'); R.logFrom = Date.now();
+    try { await body(R); } catch (e) { if (!R.stop) R.error = String(e && e.message || e).slice(0, 200); }
+    R.stopped = R.stop || null; R.ms = Date.now() - R.at; R.storedAfter = STARTS.count(); R.audibleMax = window.__audible ? window.__audible() : -1;
+    MEV.forEach(t => document.removeEventListener(t, onMedia, true));
+    document.removeEventListener('pointerdown', onTouch, true); document.removeEventListener('touchstart', onTouch, true); document.removeEventListener('visibilitychange', onHide);
+    try { if (R.wakeLock) R.wakeLock.release(); } catch (e) {} delete R.wakeLock;
+    try { closeFeed(); } catch (e) {}
+    let n = 0; for (const k of Object.keys(SH.a || {})) if (!seen0.a.has(k)) { delete SH.a[k]; n++; } for (const k of Object.keys(SH.s || {})) if (!seen0.s.has(k)) { delete SH.s[k]; n++; } if (n) saveSH(true); R.seenRemoved = n;
+    DIAG.note('', 'TEST RUN end' + (R.stopped ? ' (stopped: ' + R.stopped + ')' : R.error ? ' (error: ' + R.error + ')' : ''));
+    R.log = DIAG.data().log.filter(l => l[0] >= R.logFrom); R.videosTouched = new Set(R.log.map(l => l[1]).filter(Boolean)).size;
+    banner.textContent = 'Phone test finished. Sending the results…';
+    let sent = 0; try { await DIAGSEND.send(false); sent = await DIAGSEND.sendObj(R, 'test'); } catch (e) {}
+    banner.textContent = sent ? 'Phone test done; results sent. Restarting the app…' : 'Phone test done; the results could not be sent (offline, or no library code). Restarting the app…';
+    window.__phoneTestLast = R; run = null;
+    if (!window.__phoneTestNoReload) setTimeout(() => location.reload(), 2500); else banner.remove();
+    return R;
+  }
+  function ask() { confirmModal({ title: 'Phone test', message: 'Runs by itself for about a minute, silently: opens a few videos from a grid, swipes through 16 (the same ones each time) and tries 2x. Results go to the Mac through the encrypted diagnostics. Put the phone down and don\'t touch it; a touch stops the test. The app restarts at the end.', confirmLabel: 'Start', onConfirm: start }); }
+  return { ask, start, running: () => !!run };
 })();
 
 /* ---- test telemetry (off unless ?telemetry=<url>; only localhost / .local / LAN / same origin) ---- */
