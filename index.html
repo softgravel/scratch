@@ -454,7 +454,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 57, APP_BUILT = 'Dec 2 2:25 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 58, APP_BUILT = 'Dec 2 2:53 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -2604,20 +2604,27 @@ const STARTS = (() => {
     }).catch(() => {});
   }
   const redirOf = (r) => r && r.src === 'tt' && !r.images ? (r.viaRedir ? r.play : r.redir) || '' : '';
-  function url(id) { id = String(id); if (!ok() || !have.has(id)) return null; const u = redirOf(cacheGet(id)); if (!u) return null;
+  // v58: also a video asked for and not stored yet: the worker shares its download in progress (or starts it), so the
+  // player never asks TikTok a second time for the same start
+  const asked = new Set(); const ask = (id) => { asked.delete(id); asked.add(id); if (asked.size > 60) asked.delete(asked.values().next().value); };
+  let share = true;      // v58: phone tests can switch the sharing off to compare (setShare)
+  function url(id) { id = String(id); if (!ok() || !(have.has(id) || (share && asked.has(id) && (failN.get(id) || 0) < 2))) return null; const u = redirOf(cacheGet(id)); if (!u) return null;
     const a = 'v?id=' + encodeURIComponent(id) + '&u=' + encodeURIComponent(u); return _deadLink.has(a) ? null : a; }
   // v53: returns the ids it covers (stored already or now queued), so warm-ups skip them: the worker's own request IS the
   // warm-up, and doing both only split the bandwidth. `head`: bytes to keep (default 1 MB; grids in 'few' mode 640 KB, v54).
   function prepare(ids, head) { if (!ok()) return []; const items = [], cov = [];
     ids.forEach(id => { id = String(id); if (isGone(id) || items.some(x => x.id === id) || (failN.get(id) || 0) >= 2) return; if (have.has(id)) { cov.push(id); return; }
-      const u = redirOf(cacheGet(id)); if (u) { items.push(head ? { id, u, head } : { id, u }); cov.push(id); } });
+      const u = redirOf(cacheGet(id)); if (u) { items.push(head ? { id, u, head } : { id, u }); cov.push(id); ask(id); } });
     sw.controller.postMessage({ op: 'prepare', items }); return cov; }
   // v49: the video now on screen and the next one: the worker fetches the rest of each at once (v47 waited until the
   // player ran out of the stored 1 MB, and TikTok then took 3-7 s on Ian's phone: frozen ~6 s in)
   function focus(ids) { if (!ok()) return; const items = [];
     ids.forEach(id => { if (!id) return; id = String(id); if (!have.has(id)) return; const u = redirOf(cacheGet(id)); if (u) items.push({ id, u }); });
     if (items.length) sw.controller.postMessage({ op: 'focus', items }); }
-  return { url, prepare, focus, ok, has: (id) => have.has(String(id)), count: () => have.size, mode: () => mode,
+  // v58: forget the stored starts of these videos (phone tests that must start cold); resolves once the worker has
+  function forget(ids) { if (!ok()) return Promise.resolve(0); ids = ids.map(String); return new Promise(res => { const h = (e) => { if ((e.data || {}).op === 'list') { sw.removeEventListener('message', h); res(ids.filter(id => !have.has(id)).length); } };
+    sw.addEventListener('message', h); sw.controller.postMessage({ op: 'forget', ids }); setTimeout(() => { sw.removeEventListener('message', h); res(-1); }, 5000); }); }
+  return { url, prepare, focus, ok, forget, setShare: (x) => { share = !!x; }, sharing: () => share, has: (id) => have.has(String(id)), count: () => have.size, mode: () => mode,
     // v51: 25 / 4 ahead (v50: 15, v47: 10 / 3). v53: 'few' looks 10 ahead while the last 3 swipes came quickly (each < 1.5 s
     // apart): a quick flicker passes those videos anyway, so only the ones never reached cost extra. v53: a resting grid's
     // visible tiles all get a start (in 'few' mode a 384 KB one: Ian's phone, Nov 22-29: grid tap -> moving 1.2 s median
@@ -3890,10 +3897,10 @@ const PHONETEST = (() => {
     return { id: el.dataset.id.slice(-6), duration: +dur.toFixed(2), rateBefore: seg(0, 450), rateHeld: seg(1000, 2600), rateAfter: seg(2900, 4100), jumpBackS: +back.toFixed(2), longestFreezeMs: maxFreeze, frames: tr.length, trace: tr.filter((r, i) => i % 2 === 0) }; }
   // v57: settings, so a lab session (LAB below) can vary the run; the defaults are v56's run. Bounded: at most 24 swipes
   // (with the grid and look-ahead, <= 40 videos), at most 3 taps and 3 holds, human pace.
-  const DEF = { grid: 1, taps: 3, swipes: 16, pace: 700, rest: 2500, restEvery: 6, frac: 0.28, flick: 80, holds: 2, look: '', set: 0 };
+  const DEF = { grid: 1, taps: 3, swipes: 16, pace: 700, rest: 2500, restEvery: 6, frac: 0.28, flick: 80, holds: 2, look: '', set: 0, fresh: 0, share: 1 };
   function opts(o) { o = Object.assign({}, DEF, o || {}); const n = (k, a, b) => { o[k] = Math.max(a, Math.min(b, Math.round(Number(o[k]) || 0))); };
     n('taps', 0, 3); n('swipes', 0, 24); n('pace', 300, 6000); n('rest', 300, 10000); n('restEvery', 1, 30); n('flick', 40, 400); n('holds', 0, 3); n('set', 0, 1);
-    o.frac = Math.max(0.12, Math.min(0.6, Number(o.frac) || DEF.frac)); o.grid = o.grid ? 1 : 0; o.look = o.look === 'full' || o.look === 'few' ? o.look : ''; return o; }
+    o.frac = Math.max(0.12, Math.min(0.6, Number(o.frac) || DEF.frac)); o.grid = o.grid ? 1 : 0; o.fresh = o.fresh ? 1 : 0; o.share = o.share === 0 || o.share === false ? 0 : 1; o.look = o.look === 'full' || o.look === 'few' ? o.look : ''; return o; }
   async function body(R, O) {
     const all = liveItems().filter(i => !isGone(i.id)); if (all.length < 70) throw new Error('fewer than 70 videos');
     let ai = -1; try { const a = localStorage.getItem('phonetest-anchor'); if (a) ai = all.findIndex(i => i.id === a); } catch (e) {}
@@ -3901,6 +3908,8 @@ const PHONETEST = (() => {
     ai += O.set * 30;                     // set 1 = the next 30 (a second fixed set, for a run that must start cold)
     const set = all.slice(ai, ai + 30); R.anchor = set[0].id.slice(-6); R.anchorIndex = ai;
     if (O.look) { R.lookOwn = STARTS.mode(); STARTS.setMode(O.look); }
+    if (O.fresh) R.forgot = await STARTS.forget(set.map(i => i.id));          // v58: start cold (this set's stored starts removed)
+    STARTS.setShare(!!O.share);
     // (1) a resting grid, then up to 3 tile taps
     openGrid(set, 'Phone test'); const s0 = STARTS.count(); await wait(O.grid ? 6000 : 300); R.gridStoredIn6s = STARTS.count() - s0;
     const tap = async (i) => { const t = document.querySelector('#gridScroll .thumb-tile[data-id="' + set[i].id + '"]'); if (!t) return { i, missing: 1 };
@@ -3945,6 +3954,7 @@ const PHONETEST = (() => {
     try { if (R.wakeLock) R.wakeLock.release(); } catch (e) {} delete R.wakeLock;
     try { closeFeed(); } catch (e) {}
     if (R.lookOwn) { try { STARTS.setMode(R.lookOwn); } catch (e) {} }
+    STARTS.setShare(true);
     let n = 0; for (const k of Object.keys(SH.a || {})) if (!seen0.a.has(k)) { delete SH.a[k]; n++; } for (const k of Object.keys(SH.s || {})) if (!seen0.s.has(k)) { delete SH.s[k]; n++; } if (n) saveSH(true); R.seenRemoved = n;
     DIAG.note('', 'TEST RUN end' + (R.stopped ? ' (stopped: ' + R.stopped + ')' : R.error ? ' (error: ' + R.error + ')' : ''));
     R.log = DIAG.data().log.filter(l => l[0] >= R.logFrom); R.videosTouched = new Set(R.log.map(l => l[1]).filter(Boolean)).size;

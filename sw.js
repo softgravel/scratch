@@ -6,7 +6,7 @@
 // TikTok's video server lets pages read the bytes (Access-Control-Allow-Origin: *) but hides Content-Range, so the total
 // size comes from Content-Length of a request without a range, and Content-Range is written here.
 // Older releases never ask for v?… addresses, so going back to one is harmless while this worker stays installed.
-const VERSION = 'sw-54';
+const VERSION = 'sw-58';
 // v53: a start can be smaller than 1 MB (`head` per item: a resting grid's tiles get 640 KB in 'few' mode (v54; v53: 384 KB), enough for the
 // first picture and a few seconds); the rest of a video is then fetched from wherever its stored part ends.
 // v49 (v47 froze ~6 s in on Ian's phone, Nov 21 night: the rest of a video was asked for only when the player ran out of
@@ -32,23 +32,41 @@ async function stored(id) {
 function remember(id, buf) { mem.delete(id); mem.set(id, buf); while (mem.size > 8) mem.delete(mem.keys().next().value); }
 async function storedIds() { const c = await caches.open(CACHE); return (await c.keys()).map(r => decodeURIComponent(r.url.split('/__start/')[1] || '')).filter(Boolean); }
 
-async function fetchStart(id, u, head) {
+// v58 (phone test, Dec 2, fast flicks over videos not stored yet: a player that reached a video while its start was
+// still downloading asked TikTok for it again, so the two requests split the bandwidth and the player got none of the
+// head start): a start being fetched is shared. Its bytes go into a buffer as they arrive, and the player's requests
+// for that part are answered from it at once (streamed as it fills). A request for a video nobody asked for starts one.
+const inflight = new Map();                                       // id -> { start: 0, buf, got, total, final, done, err, wait, ready, p }
+function startFetch(id, u, head) {
+  if (inflight.has(id)) return inflight.get(id);
   const H = Math.max(65536, Math.min(HEAD, +head || HEAD));
-  const t0 = Date.now();
-  const r = await fetch(u, { mode: 'cors', credentials: 'omit' });
-  if (!r.ok || !r.body) throw new Error('status ' + r.status);
-  const total = +(r.headers.get('content-length') || 0), reader = r.body.getReader(), parts = []; let got = 0;
-  while (got < H) { const { done, value } = await reader.read(); if (done) break; parts.push(value); got += value.byteLength; }
-  try { reader.cancel(); } catch (e) {}
-  const buf = new Uint8Array(Math.min(got, H)); let o = 0;
-  for (const p of parts) { const take = Math.min(p.byteLength, buf.byteLength - o); if (take <= 0) break; buf.set(p.subarray(0, take), o); o += take; }
-  const m = { total: total || buf.byteLength, final: r.url && r.url !== u ? r.url : '' };
-  const c = await caches.open(CACHE);
-  await c.put(keyOf(id), new Response(buf, { headers: { 'content-type': 'video/mp4', 'x-total': String(m.total), 'x-final': m.final, 'x-at': String(Date.now()) } }));
-  meta.set(id, m); remember(id, buf);
-  const keys = await c.keys(); for (let i = 0; i < keys.length - KEEP; i++) { await c.delete(keys[i]); const k = decodeURIComponent(keys[i].url.split('/__start/')[1] || ''); meta.delete(k); mem.delete(k); tell({ op: 'dropped', id: k }); }   // v52: the app is told
-  return { ms: Date.now() - t0, bytes: buf.byteLength, total: m.total };
+  const f = { start: 0, buf: null, got: 0, total: 0, final: '', done: false, err: false, wait: [] }; let ready;
+  f.ready = new Promise(r => { ready = r; }); inflight.set(id, f);
+  f.p = (async () => {
+    const t0 = Date.now();
+    try {
+      const r = await fetch(u, { mode: 'cors', credentials: 'omit' });
+      if (!r.ok || !r.body) throw new Error('status ' + r.status);
+      f.total = +(r.headers.get('content-length') || 0); f.final = r.url && r.url !== u ? r.url : '';
+      f.buf = new Uint8Array(f.total ? Math.min(H, f.total) : H); f.end = f.buf.byteLength - 1;
+      if (f.total) meta.set(id, { total: f.total, final: f.final });
+      ready(true);
+      const reader = r.body.getReader();
+      while (f.got < f.buf.byteLength) { const { done, value } = await reader.read(); if (done) break;
+        const n = Math.min(value.byteLength, f.buf.byteLength - f.got); f.buf.set(value.subarray(0, n), f.got); f.got += n; f.wait.splice(0).forEach(g => g()); }
+      try { reader.cancel(); } catch (e) {}
+      const buf = f.buf.slice(0, f.got), m = { total: f.total || buf.byteLength, final: f.final };
+      const c = await caches.open(CACHE);
+      await c.put(keyOf(id), new Response(buf, { headers: { 'content-type': 'video/mp4', 'x-total': String(m.total), 'x-final': m.final, 'x-at': String(Date.now()) } }));
+      meta.set(id, m); remember(id, buf);
+      const keys = await c.keys(); for (let i = 0; i < keys.length - KEEP; i++) { await c.delete(keys[i]); const k = decodeURIComponent(keys[i].url.split('/__start/')[1] || ''); meta.delete(k); mem.delete(k); tell({ op: 'dropped', id: k }); }   // v52: the app is told
+      return { ms: Date.now() - t0, bytes: buf.byteLength, total: m.total };
+    } catch (e) { f.err = true; ready(false); throw e; }
+    finally { f.done = true; f.wait.splice(0).forEach(g => g()); inflight.delete(id); }
+  })();
+  return f;
 }
+function fetchStart(id, u, head) { return startFetch(id, u, head).p; }
 async function tell(msg) { for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage(msg); }
 function pump() {
   while (busy < LANES && queue.length) {
@@ -65,6 +83,7 @@ self.addEventListener('message', (e) => {
   if (d.op === 'prepare') { queue = (d.items || []).filter(x => x && x.id && x.u); pump(); }       // a new list replaces the old one: videos passed by are dropped
   else if (d.op === 'focus') (d.items || []).forEach(x => x && x.id && x.u && stored(x.id).then(s => tailFrom(x.id, x.u, s ? s.buf.byteLength : HEAD)).catch(() => {}));   // v53: from where its start ends
   else if (d.op === 'list') storedIds().then(ids => e.source && e.source.postMessage({ op: 'list', ids, version: VERSION }));
+  else if (d.op === 'forget') caches.open(CACHE).then(c => Promise.all((d.ids || []).map(id => { mem.delete(id); meta.delete(id); return c.delete(keyOf(id)); }))).then(() => storedIds()).then(ids => e.source && e.source.postMessage({ op: 'list', ids, version: VERSION }));   // v58: phone tests that must start cold
   else if (d.op === 'clear') caches.delete(CACHE).then(() => { mem.clear(); meta.clear(); e.source && e.source.postMessage({ op: 'list', ids: [], version: VERSION }); });
 });
 
@@ -118,6 +137,15 @@ self.addEventListener('fetch', (e) => {
   const id = url.searchParams.get('id') || '', u = url.searchParams.get('u') || '';
   const m = /bytes=(\d+)-(\d*)/.exec(e.request.headers.get('range') || '');
   e.respondWith((async () => {
+    const a0 = m ? +m[1] : 0;
+    if (a0 < HEAD && id && u) {                                     // v58: the start, from the store, or shared while it downloads
+      let f = inflight.get(id);
+      if (!f && !(await stored(id))) { const q = queue.findIndex(x => x.id === id), head = q >= 0 ? queue[q].head : 0; if (q >= 0) queue.splice(q, 1);
+        f = startFetch(id, u, head); f.p.then(x => tell({ op: 'stored', id, ms: x.ms, total: x.total }), (err) => tell({ op: 'failed', id, err: String(err).slice(0, 80) })); }
+      if (f && await f.ready && !f.err && a0 < f.buf.byteLength) {
+        const total = f.total || f.buf.byteLength, b = m && m[2] ? Math.min(+m[2], total - 1) : total - 1, end = Math.min(b, f.buf.byteLength - 1);
+        return new Response(streamTail(f, a0, end), { status: 206, headers: hdr(a0, end, total) }); }
+    }
     const s = await info(id, u); if (!s.total) return fromNet(u, '', m ? +m[1] : 0, m && m[2] ? +m[2] : 0, 0);
     const a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], s.total - 1) : s.total - 1;
     if (a < s.buf.byteLength) { const end = Math.min(b, s.buf.byteLength - 1); return new Response(s.buf.slice(a, end + 1), { status: 206, headers: hdr(a, end, s.total) }); }
