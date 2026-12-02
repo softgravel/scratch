@@ -454,7 +454,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 56, APP_BUILT = 'Dec 2 1:47 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 57, APP_BUILT = 'Dec 2 2:25 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -3677,6 +3677,7 @@ document.getElementById('libBtn').onclick = () => {
     { label: 'Keep playing when the app is closed: ' + (bgPlay ? 'on' : 'off'), onClick: () => { setBgPlay(!bgPlay); toast(bgPlay ? 'Videos keep playing when the app is closed' : 'Videos stop when the app is closed'); } },   // v44
     { label: 'App status', onClick: appStatus },
     { label: 'Phone test (silent, about 1 minute; results go to the Mac)', onClick: () => PHONETEST.ask() },     // v56
+    { label: 'Lend the phone to Claude (tests and updates by itself; touch to take it back)', onClick: () => LAB.ask() },     // v57
     { label: 'Share diagnostics (a small text file)', onClick: () => DIAG.share() }
   ]});
 };
@@ -3887,35 +3888,44 @@ const PHONETEST = (() => {
     for (let i = 1; i < tr.length; i++) { const d = step(i); if (d < -0.05) back = Math.max(back, -d);
       if (Math.abs(d) < 0.001) { if (run0 === null) run0 = tr[i - 1][0]; maxFreeze = Math.max(maxFreeze, tr[i][0] - run0); } else run0 = null; }
     return { id: el.dataset.id.slice(-6), duration: +dur.toFixed(2), rateBefore: seg(0, 450), rateHeld: seg(1000, 2600), rateAfter: seg(2900, 4100), jumpBackS: +back.toFixed(2), longestFreezeMs: maxFreeze, frames: tr.length, trace: tr.filter((r, i) => i % 2 === 0) }; }
-  async function body(R) {
-    const all = liveItems().filter(i => !isGone(i.id)); if (all.length < 40) throw new Error('fewer than 40 videos');
+  // v57: settings, so a lab session (LAB below) can vary the run; the defaults are v56's run. Bounded: at most 24 swipes
+  // (with the grid and look-ahead, <= 40 videos), at most 3 taps and 3 holds, human pace.
+  const DEF = { grid: 1, taps: 3, swipes: 16, pace: 700, rest: 2500, restEvery: 6, frac: 0.28, flick: 80, holds: 2, look: '', set: 0 };
+  function opts(o) { o = Object.assign({}, DEF, o || {}); const n = (k, a, b) => { o[k] = Math.max(a, Math.min(b, Math.round(Number(o[k]) || 0))); };
+    n('taps', 0, 3); n('swipes', 0, 24); n('pace', 300, 6000); n('rest', 300, 10000); n('restEvery', 1, 30); n('flick', 40, 400); n('holds', 0, 3); n('set', 0, 1);
+    o.frac = Math.max(0.12, Math.min(0.6, Number(o.frac) || DEF.frac)); o.grid = o.grid ? 1 : 0; o.look = o.look === 'full' || o.look === 'few' ? o.look : ''; return o; }
+  async function body(R, O) {
+    const all = liveItems().filter(i => !isGone(i.id)); if (all.length < 70) throw new Error('fewer than 70 videos');
     let ai = -1; try { const a = localStorage.getItem('phonetest-anchor'); if (a) ai = all.findIndex(i => i.id === a); } catch (e) {}
-    if (ai < 0 || ai > all.length - 30) { ai = Math.min(400, all.length - 30); try { localStorage.setItem('phonetest-anchor', all[ai].id); } catch (e) {} }
+    if (ai < 0 || ai > all.length - 60) { ai = Math.min(400, all.length - 60); try { localStorage.setItem('phonetest-anchor', all[ai].id); } catch (e) {} }
+    ai += O.set * 30;                     // set 1 = the next 30 (a second fixed set, for a run that must start cold)
     const set = all.slice(ai, ai + 30); R.anchor = set[0].id.slice(-6); R.anchorIndex = ai;
-    // (1) a resting grid, then 3 tile taps
-    openGrid(set, 'Phone test'); const s0 = STARTS.count(); await wait(6000); R.gridStoredIn6s = STARTS.count() - s0;
+    if (O.look) { R.lookOwn = STARTS.mode(); STARTS.setMode(O.look); }
+    // (1) a resting grid, then up to 3 tile taps
+    openGrid(set, 'Phone test'); const s0 = STARTS.count(); await wait(O.grid ? 6000 : 300); R.gridStoredIn6s = STARTS.count() - s0;
     const tap = async (i) => { const t = document.querySelector('#gridScroll .thumb-tile[data-id="' + set[i].id + '"]'); if (!t) return { i, missing: 1 };
       t.click(); const p = { i, at1: null, at3: null }; await wait(1000); p.at1 = probe(); await wait(2000); p.at3 = probe(); return p; };
-    for (const i of [0, 4, 8]) { R.taps.push(await tap(i)); document.getElementById('feedBack').click(); await wait(2500); }
-    // (2) 16 swipes from a 4th tile, the cable runs' pace: 0.7 s apart, a 2.5 s rest every 6th
+    for (const i of [0, 4, 8].slice(0, O.taps)) { R.taps.push(await tap(i)); document.getElementById('feedBack').click(); await wait(2500); }
+    // (2) swipes from a 4th tile (v56: 16 at the cable runs' pace: 0.7 s apart, a 2.5 s rest every 6th)
     R.taps.push(await tap(9));
-    for (let k = 0; k < 16; k++) { const gap = k % 6 !== 5 ? 700 : 2500;
+    for (let k = 0; k < O.swipes; k++) { const gap = (k + 1) % O.restEvery !== 0 ? O.pace : O.rest;
       await wait(gap / 2); R.probes.push(probe()); await wait(gap / 2);
-      await until(() => !animating && !dragging, 3000); R.swipes.push(await drag(0.28, 80)); }
+      await until(() => !animating && !dragging, 3000); R.swipes.push(await drag(O.frac, O.flick)); }
     await wait(1500); R.probes.push(probe());
-    // (3) two holds for 2x
-    await wait(1500); R.holds.push(await hold()); await wait(2000); R.holds.push(await hold());
+    // (3) holds for 2x
+    for (let h = 0; h < O.holds; h++) { await wait(h ? 2000 : 1500); R.holds.push(await hold()); }
   }
   function stopOn(why) { if (run && !run.stop) { run.stop = why; } }
   const onTouch = (e) => { if (e.isTrusted) stopOn('touched'); };
   const onHide = () => { if (document.hidden) stopOn('left the app'); };
-  async function start() {
-    if (run) return; const banner = document.createElement('div');
+  let lastStart = 0;
+  async function start(o, fromLab) {
+    if (run) return null; const O = opts(o); lastStart = Date.now(); const banner = document.createElement('div');
     banner.id = 'phoneTestBanner'; banner.textContent = 'Phone test running (silent, about 1 minute). Touching the screen stops it.';
     banner.style.cssText = 'position:fixed;left:0;right:0;top:env(safe-area-inset-top,0);z-index:99999;background:rgba(0,0,0,.75);color:#fff;font:13px -apple-system,sans-serif;padding:8px 12px;text-align:center;pointer-events:none';
     const R = run = { kind: 'phone-test', v: APP_VERSION, at: Date.now(), clock0: Date.now() - performance.now(), standalone: !!navigator.standalone, ua: navigator.userAgent,
       online: navigator.onLine !== false, conn: (navigator.connection && navigator.connection.effectiveType) || '', look: STARTS.mode(), storedBefore: STARTS.count(), linksAgeH: Math.round(linksAge()),
-      taps: [], probes: [], swipes: [], holds: [], rec: [], jank: [], frames: 0, stop: null };
+      taps: [], probes: [], swipes: [], holds: [], rec: [], jank: [], frames: 0, stop: null, opts: O, lab: !!fromLab };
     R.hush = window.__hushOn(); primeAudioOnGesture();          // inside the opening tap, as a real first tap would be
     const seen0 = { a: new Set(Object.keys(SH.a || {})), s: new Set(Object.keys(SH.s || {})) };
     document.addEventListener('pointerdown', onTouch, true); document.addEventListener('touchstart', onTouch, true); document.addEventListener('visibilitychange', onHide);
@@ -3928,24 +3938,128 @@ const PHONETEST = (() => {
     let last = performance.now(); const loop = (t) => { if (run !== R) return; R.frames++; const g = t - last; if (g > 25 && R.jank.length < 1500) R.jank.push([Math.round(t), Math.round(g)]); last = t; requestAnimationFrame(loop); }; requestAnimationFrame(loop);
     closeOverlays(); document.body.appendChild(banner);
     DIAG.note('', 'TEST RUN start (in-app, silent, ' + (R.standalone ? 'Home Screen app' : 'Safari') + ')'); R.logFrom = Date.now();
-    try { await body(R); } catch (e) { if (!R.stop) R.error = String(e && e.message || e).slice(0, 200); }
+    try { await body(R, O); } catch (e) { if (!R.stop) R.error = String(e && e.message || e).slice(0, 200); }
     R.stopped = R.stop || null; R.ms = Date.now() - R.at; R.storedAfter = STARTS.count(); R.audibleMax = window.__audible ? window.__audible() : -1;
     MEV.forEach(t => document.removeEventListener(t, onMedia, true));
     document.removeEventListener('pointerdown', onTouch, true); document.removeEventListener('touchstart', onTouch, true); document.removeEventListener('visibilitychange', onHide);
     try { if (R.wakeLock) R.wakeLock.release(); } catch (e) {} delete R.wakeLock;
     try { closeFeed(); } catch (e) {}
+    if (R.lookOwn) { try { STARTS.setMode(R.lookOwn); } catch (e) {} }
     let n = 0; for (const k of Object.keys(SH.a || {})) if (!seen0.a.has(k)) { delete SH.a[k]; n++; } for (const k of Object.keys(SH.s || {})) if (!seen0.s.has(k)) { delete SH.s[k]; n++; } if (n) saveSH(true); R.seenRemoved = n;
     DIAG.note('', 'TEST RUN end' + (R.stopped ? ' (stopped: ' + R.stopped + ')' : R.error ? ' (error: ' + R.error + ')' : ''));
     R.log = DIAG.data().log.filter(l => l[0] >= R.logFrom); R.videosTouched = new Set(R.log.map(l => l[1]).filter(Boolean)).size;
     banner.textContent = 'Phone test finished. Sending the results…';
     let sent = 0; try { await DIAGSEND.send(false); sent = await DIAGSEND.sendObj(R, 'test'); } catch (e) {}
     banner.textContent = sent ? 'Phone test done; results sent. Restarting the app…' : 'Phone test done; the results could not be sent (offline, or no library code). Restarting the app…';
-    window.__phoneTestLast = R; run = null;
-    if (!window.__phoneTestNoReload) setTimeout(() => location.reload(), 2500); else banner.remove();
+    delete R.lookOwn; window.__phoneTestLast = R; run = null;
+    // in a lab session the app stays as it is (still silent) for the next command; LAB reloads it when the session ends
+    if (!window.__phoneTestNoReload && !fromLab) setTimeout(() => location.reload(), 2500);
+    else setTimeout(() => { banner.remove(); if (fromLab) { try { if (document.getElementById('gridView').classList.contains('open')) document.getElementById('gridBack').onclick(); } catch (e) {} } }, fromLab ? 1500 : 0);
     return R;
   }
-  function ask() { confirmModal({ title: 'Phone test', message: 'Runs by itself for about a minute, silently: opens a few videos from a grid, swipes through 16 (the same ones each time) and tries 2x. Results go to the Mac through the encrypted diagnostics. Put the phone down and don\'t touch it; a touch stops the test. The app restarts at the end.', confirmLabel: 'Start', onConfirm: start }); }
-  return { ask, start, running: () => !!run };
+  function ask() { confirmModal({ title: 'Phone test', message: 'Runs by itself for about a minute, silently: opens a few videos from a grid, swipes through 16 (the same ones each time) and tries 2x. Results go to the Mac through the encrypted diagnostics. Put the phone down and don\'t touch it; a touch stops the test. The app restarts at the end.', confirmLabel: 'Start', onConfirm: () => start() }); }
+  return { ask, start, running: () => !!run, lastStart: () => lastStart, opts };
+})();
+
+/* ---- v57: lend the phone to Claude for a set time (Ian, Dec 2: "i'd like you to be able to take the phone for a
+   prealloted time block and iterate continuously to improve" ... "i need to be able to reclaim control if i want or need
+   to use the phone for something else"). Library & backup -> 'Lend the phone to Claude' -> 30 min / 1 h / 2 h.
+   While lent: the screen stays on (wake lock), a bar at the top says until when, everything stays silent, and every few
+   seconds the app asks the relay for commands from the Mac: 'ping', 'test' (the phone test with bounded settings, at
+   most one start per 90 s), 'update' (load a newer released version), 'reload', 'open' (a trial page try/<name>.html or
+   index.html, same origin only), 'end'. Commands are AES-GCM sealed with a key derived from the library code (only the
+   Mac and this phone have it; a different label from the diagnostics key), carry a time and an id, and are refused if
+   older than 2 minutes or seen before. There is no command that runs code: the Mac can only choose among these.
+   RECLAIM: any real touch on the screen, or leaving the app, ends the lending at once (a running test stops, the app
+   restarts with sound, nothing more is fetched). It also ends by itself at the chosen time. The app's own reloads
+   (an update, a reload command) keep it going (sessionStorage 'lab-nav'). Replies go back as 'lab' objects through
+   DIAGSEND.sendObj; the Mac side is _dev/tools/phone_lab.js. */
+const LAB = (() => {
+  const KEY = 'lab-lend', SEEN = 'lab-seen';
+  let st = null, timer = null, hb = null, wake = null, banner = null, keyP = null, since = null, busy = false;
+  const read = () => { try { const x = JSON.parse(localStorage.getItem(KEY) || 'null'); return x && x.until > Date.now() ? x : null; } catch (e) { return null; } };
+  const base = () => window.__diagRelay || (window.__officialBase ? null : 'https://ntfy.sh/');
+  const raw = () => { try { const k = localStorage.getItem('lib-key'); return k ? Uint8Array.from(atob(k), c => c.charCodeAt(0)) : null; } catch (e) { return null; } };
+  const sha = async (label, r) => new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array([...new TextEncoder().encode(label), ...r])));
+  const hex = (u) => Array.from(u, b => b.toString(16).padStart(2, '0')).join('');
+  function keys() { const r = raw(); if (!r) return Promise.resolve(null);
+    if (!keyP) keyP = (async () => ({ topic: 'fc' + hex(await sha('favcmd-topic-1', r)).slice(0, 30), key: await crypto.subtle.importKey('raw', await sha('favcmd-key-1', r), 'AES-GCM', false, ['decrypt']) }))();
+    return keyP; }
+  async function open(k, body) { const m = /^FC1\.(.+)$/s.exec(String(body || '').trim()); if (!m) return null;
+    const all = Uint8Array.from(atob(m[1]), c => c.charCodeAt(0));
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: all.subarray(0, 12) }, k.key, all.subarray(12));      // throws unless sealed with our key
+    return JSON.parse(new TextDecoder().decode(pt)); }
+  const clock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  function paint() { if (!st) { if (banner) banner.remove(); banner = null; return; }
+    if (!banner) { banner = document.createElement('div'); banner.id = 'labBanner';
+      banner.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:99998;background:rgba(20,60,120,.92);color:#fff;font:14px -apple-system,sans-serif;padding:10px 14px calc(10px + env(safe-area-inset-bottom,0));text-align:center;pointer-events:none';
+      document.body.appendChild(banner); }
+    banner.textContent = 'Lent to Claude until ' + clock(st.until) + ' (silent' + (wake ? ', screen kept on' : '') + '). Touch anywhere or leave the app to take it back.'; }
+  async function wakeOn() { try { if (navigator.wakeLock && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; paint(); }); } } catch (e) { wake = null; } paint(); return !!wake; }
+  async function reply(o) { try { await DIAGSEND.sendObj(Object.assign({ v: APP_VERSION, until: st && st.until, wake: !!wake, running: PHONETEST.running(), page: location.pathname.split('/').pop() || 'index.html' }, o), 'lab'); } catch (e) {} }
+  function navOk() { try { sessionStorage.setItem('lab-nav', '1'); } catch (e) {} window.__labNav = true; }
+  function end(why) {
+    if (!st) return; st = null; try { localStorage.removeItem(KEY); } catch (e) {}
+    clearInterval(timer); clearInterval(hb); timer = hb = null; try { if (wake) wake.release(); } catch (e) {} wake = null;
+    document.removeEventListener('pointerdown', onTouch, true); document.removeEventListener('touchstart', onTouch, true);
+    DIAG.note('', 'LENT TO CLAUDE: ended (' + why + ')'); reply({ ended: why });
+    paint();
+    // the page may still be in silent mode from a test: a fresh start brings sound back (now, or on return to the app)
+    if (window.__hush) { if (document.hidden) window.__labReloadOnReturn = true; else setTimeout(() => location.reload(), 600); }
+  }
+  const onTouch = (e) => { if (e.isTrusted && st) end('touched'); };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { if (st && !window.__labNav) end('left the app'); }
+    else if (window.__labReloadOnReturn) location.reload();
+  });
+  async function poll() {
+    if (!st || busy || document.hidden) return; const cur = read(); if (!cur || Date.now() > cur.until) { end('time is up'); return; } st.until = cur.until;
+    const k = await keys().catch(() => null); if (!k || !base()) return; busy = true;
+    try {
+      const r = await fetch(base() + k.topic + '/json?poll=1&since=' + encodeURIComponent(since || Math.floor(st.from / 1000)), { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+      if (!r.ok) return;
+      const msgs = (await r.text()).split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(m => m && m.event === 'message');
+      for (const m of msgs) { since = m.id; if (!st) break;
+        let c = null; try { c = await open(k, m.message); } catch (e) { c = null; } if (!c || !c.cmd || !c.id) continue;
+        let seen = []; try { seen = JSON.parse(localStorage.getItem(SEEN) || '[]'); } catch (e) {}
+        if (seen.includes(c.id)) continue; seen.push(c.id); try { localStorage.setItem(SEEN, JSON.stringify(seen.slice(-200))); } catch (e) {}
+        if (!(Math.abs(Date.now() - c.at) < 120000)) { reply({ id: c.id, cmd: c.cmd, ok: false, why: 'too old' }); continue; }
+        await run(c);
+      }
+    } catch (e) {} finally { busy = false; }
+  }
+  async function run(c) {
+    const ok = (o) => reply(Object.assign({ id: c.id, cmd: c.cmd, ok: true }, o || {})), no = (why) => reply({ id: c.id, cmd: c.cmd, ok: false, why });
+    if (c.cmd === 'ping') return ok({ stored: STARTS.count(), look: STARTS.mode(), online: navigator.onLine !== false });
+    if (c.cmd === 'end') return end('the Mac ended it'), ok();
+    if (c.cmd === 'test') {
+      if (PHONETEST.running()) return no('a test is running');
+      if (Date.now() - PHONETEST.lastStart() < 90000) return no('less than 90 s since the last test');
+      ok({ started: true, opts: PHONETEST.opts(c.opts) }); PHONETEST.start(c.opts, true); return; }
+    if (PHONETEST.running()) return no('a test is running');
+    if (c.cmd === 'update') { await ok({ checking: true }); navOk(); window.__appUpdate && window.__appUpdate.check(); setTimeout(() => { window.__labNav = false; }, 8000); return; }
+    if (c.cmd === 'reload') { await ok(); navOk(); location.reload(); return; }
+    if (c.cmd === 'open') { const pth = String(c.path || ''); if (!/^(try\/[a-z0-9-]{1,40}\.html|index\.html)$/.test(pth)) return no('not an allowed page');
+      await ok(); navOk(); location.replace(pth); return; }
+    no('unknown command');
+  }
+  function go(fromTap) {
+    st = read(); if (!st) return; window.__hushOn();
+    document.addEventListener('pointerdown', onTouch, true); document.addEventListener('touchstart', onTouch, true);
+    clearInterval(timer); timer = setInterval(poll, 4000); clearInterval(hb); hb = setInterval(() => reply({ heartbeat: 1 }), 120000);
+    wakeOn().then(() => reply({ [fromTap ? 'lent' : 'resumed']: 1 })); paint(); setTimeout(poll, 500);
+  }
+  function lend(minutes) {
+    if (!raw()) { toast('Needs the library code first (Library & backup)'); return; }
+    try { localStorage.setItem(KEY, JSON.stringify({ from: Date.now(), until: Date.now() + minutes * 60000 })); } catch (e) {}
+    DIAG.note('', 'LENT TO CLAUDE for ' + minutes + ' min'); closeOverlays(); go(true);
+  }
+  function ask() { actionSheet({ title: 'Lend the phone to Claude: it runs silent tests and installs new versions by itself. Touch the screen or leave the app at any time to take it back.', rows: [
+    { label: '30 minutes', onClick: () => lend(30) }, { label: '1 hour', onClick: () => lend(60) }, { label: '2 hours', onClick: () => lend(120) }] }); }
+  // after the app's own reload (update, reload command, trial page) the lending carries on
+  let nav = false; try { nav = sessionStorage.getItem('lab-nav') === '1'; sessionStorage.removeItem('lab-nav'); } catch (e) {}
+  if (read()) { if (nav) setTimeout(() => go(false), 1500); else { try { localStorage.removeItem(KEY); } catch (e) {} } }     // a fresh open (not our reload) never resumes it
+  return { ask, lend, end, on: () => !!st, poll };
 })();
 
 /* ---- test telemetry (off unless ?telemetry=<url>; only localhost / .local / LAN / same origin) ---- */
@@ -4029,6 +4143,7 @@ boot();
     try { sessionStorage.setItem('upd-tried', String(v)); } catch (e) {}
     try { if (typeof flushSave === 'function') flushSave(); } catch (e) {}
     try { if (document.getElementById('gridView').classList.contains('open')) sessionStorage.setItem('resume-grid', JSON.stringify({ label: gridLabel, scroll: gridScroll.scrollTop })); } catch (e) {}
+    try { if (typeof LAB === 'object' && LAB.on()) { sessionStorage.setItem('lab-nav', '1'); window.__labNav = true; } } catch (e) {}
     const q = new URLSearchParams(location.search); q.set('v', v);
     location.replace(location.pathname + '?' + q.toString());
   }
