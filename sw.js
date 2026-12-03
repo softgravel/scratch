@@ -6,7 +6,7 @@
 // TikTok's video server lets pages read the bytes (Access-Control-Allow-Origin: *) but hides Content-Range, so the total
 // size comes from Content-Length of a request without a range, and Content-Range is written here.
 // Older releases never ask for v?… addresses, so going back to one is harmless while this worker stays installed.
-const VERSION = 'sw-58';
+const VERSION = 'sw-60';
 // v53: a start can be smaller than 1 MB (`head` per item: a resting grid's tiles get 640 KB in 'few' mode (v54; v53: 384 KB), enough for the
 // first picture and a few seconds); the rest of a video is then fetched from wherever its stored part ends.
 // v49 (v47 froze ~6 s in on Ian's phone, Nov 21 night: the rest of a video was asked for only when the player ran out of
@@ -53,7 +53,7 @@ function startFetch(id, u, head) {
       ready(true);
       const reader = r.body.getReader();
       while (f.got < f.buf.byteLength) { const { done, value } = await reader.read(); if (done) break;
-        const n = Math.min(value.byteLength, f.buf.byteLength - f.got); f.buf.set(value.subarray(0, n), f.got); f.got += n; f.wait.splice(0).forEach(g => g()); }
+        const n = Math.min(value.byteLength, f.buf.byteLength - f.got); f.buf.set(value.subarray(0, n), f.got); f.got += n; wake(f.wait); }
       try { reader.cancel(); } catch (e) {}
       const buf = f.buf.slice(0, f.got), m = { total: f.total || buf.byteLength, final: f.final };
       const c = await caches.open(CACHE);
@@ -62,7 +62,7 @@ function startFetch(id, u, head) {
       const keys = await c.keys(); for (let i = 0; i < keys.length - KEEP; i++) { await c.delete(keys[i]); const k = decodeURIComponent(keys[i].url.split('/__start/')[1] || ''); meta.delete(k); mem.delete(k); tell({ op: 'dropped', id: k }); }   // v52: the app is told
       return { ms: Date.now() - t0, bytes: buf.byteLength, total: m.total };
     } catch (e) { f.err = true; ready(false); throw e; }
-    finally { f.done = true; f.wait.splice(0).forEach(g => g()); inflight.delete(id); }
+    finally { f.done = true; wake(f.wait); inflight.delete(id); }
   })();
   return f;
 }
@@ -108,20 +108,27 @@ async function tailFrom(id, u, start) {
     if (!r) r = await fetch(u, { mode: 'cors', credentials: 'omit', headers: rg });
     if (r.status !== 206 || !r.body) throw new Error('status ' + r.status);
     const rd = r.body.getReader();
-    for (;;) { const { done, value } = await rd.read(); if (done) break; const n = Math.min(value.byteLength, t.buf.byteLength - t.got); if (n > 0) { t.buf.set(value.subarray(0, n), t.got); t.got += n; } t.wait.splice(0).forEach(f => f()); if (t.got >= t.buf.byteLength) break; }
+    for (;;) { const { done, value } = await rd.read(); if (done) break; const n = Math.min(value.byteLength, t.buf.byteLength - t.got); if (n > 0) { t.buf.set(value.subarray(0, n), t.got); t.got += n; } wake(t.wait); if (t.got >= t.buf.byteLength) break; }
     try { rd.cancel(); } catch (e) {}
-  })().catch(() => { t.err = true; }).finally(() => { t.done = true; t.wait.splice(0).forEach(f => f()); });
+  })().catch(() => { t.err = true; }).finally(() => { t.done = true; wake(t.wait); });
   return t;
 }
+// v60 (phone, Dec 2): a player that stops reading (swiped away) cancels its stream; its waiting callback then threw
+// inside the download loop ('ReadableStreamDefaultController is not in a state where chunk can be enqueued') and the
+// whole stored start failed (and, twice, was never asked for again). A cancelled stream now stops listening, and
+// waiters are called so that one failing can never break the download.
 function streamTail(t, a, end) {                                    // bytes a..end (inside t) as they arrive
-  let pos = a;
+  let pos = a, gone = false;
   return new ReadableStream({ pull(ctrl) { return new Promise((res) => {
-    const go = () => { const have = t.start + t.got;
-      if (pos < have) { const stop = Math.min(have, end + 1); ctrl.enqueue(t.buf.slice(pos - t.start, stop - t.start)); pos = stop; if (pos > end) ctrl.close(); res(); return; }
-      if (t.err || t.done) { ctrl.error(new Error('tail ended')); res(); return; }
+    const go = () => { if (gone) { res(); return; } const have = t.start + t.got;
+      try {
+        if (pos < have) { const stop = Math.min(have, end + 1); ctrl.enqueue(t.buf.slice(pos - t.start, stop - t.start)); pos = stop; if (pos > end) ctrl.close(); res(); return; }
+        if (t.err || t.done) { ctrl.error(new Error('tail ended')); res(); return; }
+      } catch (e) { gone = true; res(); return; }
       t.wait.push(go); };
-    go(); }); } });
+    go(); }); }, cancel() { gone = true; } });
 }
+function wake(w) { w.splice(0).forEach(g => { try { g(); } catch (e) {} }); }
 const hdr = (a, end, total) => ({ 'Content-Type': 'video/mp4', 'Content-Range': `bytes ${a}-${end}/${total}`, 'Content-Length': String(end - a + 1), 'Accept-Ranges': 'bytes' });
 async function fromNet(u, final, a, b, total) {
   let r = null;

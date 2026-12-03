@@ -454,7 +454,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 60, APP_BUILT = 'Dec 2 5:22 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 61, APP_BUILT = 'Dec 2 5:35 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -3903,13 +3903,15 @@ const PHONETEST = (() => {
   // (with the grid and look-ahead, <= 40 videos), at most 3 taps and 3 holds, human pace.
   const DEF = { grid: 1, taps: 3, swipes: 16, pace: 700, rest: 2500, restEvery: 6, frac: 0.28, flick: 80, holds: 2, look: '', set: 0, fresh: 0, share: 1 };
   function opts(o) { o = Object.assign({}, DEF, o || {}); const n = (k, a, b) => { o[k] = Math.max(a, Math.min(b, Math.round(Number(o[k]) || 0))); };
-    n('taps', 0, 3); n('swipes', 0, 24); n('pace', 300, 6000); n('rest', 300, 10000); n('restEvery', 1, 30); n('flick', 40, 400); n('holds', 0, 3); n('set', 0, 1);
+    n('taps', 0, 3); n('swipes', 0, 24); n('pace', 300, 6000); n('rest', 300, 10000); n('restEvery', 1, 30); n('flick', 40, 400); n('holds', 0, 3); n('set', 0, 199);
     o.frac = Math.max(0.12, Math.min(0.6, Number(o.frac) || DEF.frac)); o.grid = o.grid ? 1 : 0; o.fresh = o.fresh ? 1 : 0; o.share = o.share === 0 || o.share === false ? 0 : 1; o.look = o.look === 'full' || o.look === 'few' ? o.look : ''; return o; }
   async function body(R, O) {
     const all = liveItems().filter(i => !isGone(i.id)); if (all.length < 70) throw new Error('fewer than 70 videos');
     let ai = -1; try { const a = localStorage.getItem('phonetest-anchor'); if (a) ai = all.findIndex(i => i.id === a); } catch (e) {}
     if (ai < 0 || ai > all.length - 60) { ai = Math.min(400, all.length - 60); try { localStorage.setItem('phonetest-anchor', all[ai].id); } catch (e) {} }
-    ai += O.set * 30;                     // set 1 = the next 30 (a second fixed set, for a run that must start cold)
+    // v61 (Ian, Dec 2: 'we have 6070 videos... i don't see why you should be waiting to retest on the same few'): set N = the
+    // N-th 30 after the anchor (wrapping), so every run can start cold on videos not touched for a while
+    ai = (ai + O.set * 30) % Math.max(1, all.length - 30);
     const set = all.slice(ai, ai + 30); R.anchor = set[0].id.slice(-6); R.anchorIndex = ai;
     if (O.look) { R.lookOwn = STARTS.mode(); STARTS.setMode(O.look); }
     if (O.fresh) R.forgot = await STARTS.forget(set.map(i => i.id));          // v58: start cold (this set's stored starts removed)
