@@ -454,7 +454,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 61, APP_BUILT = 'Dec 2 5:35 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 62, APP_BUILT = 'Dec 2 6:20 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -3797,7 +3797,10 @@ window.addEventListener('resize', () => {
    keeps messages 12 h; the Mac pulls and decrypts them (_dev/tools/diag_pull.js). Without the library code nothing is
    sent. Under test the relay is the test's own server (window.__diagRelay) and never ntfy.sh. */
 const DIAGSEND = (() => {
-  const SENT = 'gallery-diag-sent', MAX = 3800;
+  // v62 (Dec 2): ntfy.sh allows 250 messages a day per internet address (phone and Mac together; GET /v1/account shows it),
+  // and a day of lend tests used it all up, then the phone retried every 30 s. Now: events and summary in one message,
+  // a send at most every 5 min (and on leaving), phone-test results in fewer parts, and 30 min of quiet after a refusal.
+  const SENT = 'gallery-diag-sent', MAX = 3800; let quietUntil = 0;
   const base = () => window.__diagRelay || (window.__officialBase ? null : 'https://ntfy.sh/');
   let busy = false, last = 0, lastHead = '', keyP = null;
   const raw = () => { try { const k = localStorage.getItem('lib-key'); return k ? Uint8Array.from(atob(k), c => c.charCodeAt(0)) : null; } catch (e) { return null; } };
@@ -3816,11 +3819,13 @@ const DIAGSEND = (() => {
   }
   const dev = () => { try { let d = localStorage.getItem('gallery-diag-dev'); if (!d) { d = hex(crypto.getRandomValues(new Uint8Array(4))); localStorage.setItem('gallery-diag-dev', d); } return d; } catch (e) { return '?'; } };
   async function post(k, body, leaving) {
+    if (Date.now() < quietUntil) throw new Error('relay quiet');
     const r = await fetch(base() + k.topic, { method: 'POST', body, mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', keepalive: !!leaving });
+    if (r.status === 429) quietUntil = Date.now() + 1800000;
     if (!r.ok) throw new Error('relay ' + r.status);
   }
   async function send(leaving) {
-    if (busy || !base() || navigator.onLine === false || !(window.crypto && crypto.subtle)) return;
+    if (busy || !base() || navigator.onLine === false || !(window.crypto && crypto.subtle) || Date.now() < quietUntil) return;
     const k = await keys().catch(() => null); if (!k) return;
     busy = true;
     try {
@@ -3829,6 +3834,10 @@ const DIAGSEND = (() => {
       const head = DIAG.text().split('\n\nLast ')[0], same = head.slice(head.indexOf('\n'));     // (its first line is the clock)
       if (!log.length && same === lastHead) return;
       const meta = { v: APP_VERSION, dev: dev(), at: Date.now(), leaving: !!leaving };
+      if (same !== lastHead) {                                          // v62: all of it in one message when it fits
+        const body = await seal(k, Object.assign({ events: log, head: head.slice(0, 6000) }, meta));
+        if (body.length <= MAX) { await post(k, body, leaving); if (log.length) try { localStorage.setItem(SENT, String(log[log.length - 1][0])); } catch (e) {} lastHead = same; last = Date.now(); return; }
+      }
       // the events in chunks that each fit in one relay message
       let i = 0, n = 60;
       while (i < log.length) {
@@ -3839,15 +3848,15 @@ const DIAGSEND = (() => {
       }
       if (same !== lastHead) { const body = await seal(k, Object.assign({ head: head.slice(0, 6000) }, meta)); if (body.length <= MAX) await post(k, body, leaving); lastHead = same; }
       last = Date.now();
-    } catch (e) { /* offline or the relay refused: the same events go next time */ }
+    } catch (e) { last = Date.now(); /* offline or the relay refused: the same events go next time (v62: not before the next turn) */ }
     finally { busy = false; }
   }
   setTimeout(() => send(false), 8000);                                    // what the last session left (its events are still in the log)
-  setInterval(() => { if (!document.hidden && Date.now() - last > 170000) send(false); }, 30000);
+  setInterval(() => { if (!document.hidden && Date.now() - last > 290000) send(false); }, 30000);
   document.addEventListener('visibilitychange', () => { if (document.hidden) send(true); });
   // v56: any object (the phone test's results), split so each message stays under the relay's size limit
   async function sendObj(obj, tag) { if (!base()) return 0; const k = await keys().catch(() => null); if (!k) return 0;
-    const js = JSON.stringify(obj), meta = { v: APP_VERSION, dev: dev(), at: Date.now() }; let size = 6000, parts;
+    const js = JSON.stringify(obj), meta = { v: APP_VERSION, dev: dev(), at: Date.now() }; let size = 24000, parts;   // v62: parts are gzipped, so start big
     for (;;) { parts = []; for (let i = 0; i < js.length; i += size) parts.push(js.slice(i, i + size));
       const bodies = []; let fits = true;
       for (let i = 0; i < parts.length; i++) { const b = await seal(k, Object.assign({ [tag]: { i, n: parts.length, s: parts[i] } }, meta)); if (b.length > MAX) { fits = false; break; } bodies.push(b); }
