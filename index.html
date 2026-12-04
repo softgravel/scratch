@@ -455,7 +455,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 70, APP_BUILT = 'Dec 4 1:49 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 71, APP_BUILT = 'Dec 4 3:37 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -2293,6 +2293,7 @@ function appStatus() {
     '\nVideo links currently last: ' + (HEALTH.linkHours ? HEALTH.linkHours + ' h' : 'unknown') +
     '\nCovers saved this session: ' + HEALTH.coverOk + (HEALTH.coverFail ? ' (' + HEALTH.coverFail + ' could not be saved)' : '') +
     '\nOn this phone: ' + LIB.count() + ' cover images, ' + Object.keys(_metaTS.target).length + ' captions, ' + state.items.length + ' videos in the list' +
+    (LOCAL.count() ? '\nWhole videos on this phone: ' + LOCAL.count() : '') +
     '\nTikTok link list: ' + (linksAge() < 0 ? 'none' : 'made ' + Math.round(linksAge()) + ' h ago (' + [..._rvMem.values()].filter(x => x.src === 'tt').length + ' links)') +
     '\nAutomatic library: ' + (ls.key ? 'on, ' + ls.parts + ' parts loaded' : (ls.available ? 'available, no code entered' : 'not published')) +
     '\n\nHow videos start (measured on this phone):\n' + DIAG.summary() +
@@ -2621,7 +2622,7 @@ const STARTS = (() => {
     const a = 'v?id=' + encodeURIComponent(id) + '&u=' + encodeURIComponent(u); return _deadLink.has(a) ? null : a; }
   // v53: returns the ids it covers (stored already or now queued), so warm-ups skip them: the worker's own request IS the
   // warm-up, and doing both only split the bandwidth. `head`: bytes to keep (default 1 MB; grids in 'few' mode 640 KB, v54).
-  function prepare(ids, head) { if (!ok()) return []; const items = [], cov = [];
+  function prepare(ids, head) { if (!ok()) return []; ids = (ids || []).filter(id => !LOCAL.has(id)); const items = [], cov = [];      // v71: a whole copy on the phone needs no stored start
     ids.forEach(id => { id = String(id); if (isGone(id) || items.some(x => x.id === id) || (failN.get(id) || 0) >= 2) return; if (have.has(id)) { cov.push(id); return; }
       const u = redirOf(cacheGet(id)); if (u) { items.push(head ? { id, u, head } : { id, u }); cov.push(id); ask(id); } });
     sw.controller.postMessage({ op: 'prepare', items }); return cov; }
@@ -2687,8 +2688,15 @@ const STARTS = (() => {
     depth: () => mode === 'full' ? 25 : (quick() ? 10 : 4), grid: () => 18, gridHead: () => mode === 'full' ? 0 : 655360, swiped,
     setMode(m) { mode = m === 'full' ? 'full' : 'few'; try { localStorage.setItem('lookahead', mode); } catch (e) {} } };
 })();
+// v71: inside the native shell a whole copy of a video may be on the phone (the shell says which ones and where:
+// window.__FAVSHELL__.videoBase + videos). Such a copy is played first; nothing else changes: if it does not load, the
+// player's error marks that address dead and the usual links are used, and outside the shell this is empty.
+const LOCAL = (() => { const S = window.__FAVSHELL__ || {}; const base = typeof S.videoBase === 'string' ? S.videoBase : ''; const have = new Set(Array.isArray(S.videos) ? S.videos.map(String) : []);
+  return { has: (id) => !!base && have.has(String(id)), url: (id) => (base && have.has(String(id))) ? base + String(id) + '.mp4' : '', count: () => base ? have.size : 0,
+    add(ids) { (ids || []).forEach(i => have.add(String(i))); return have.size; }, drop(ids) { (ids || []).forEach(i => have.delete(String(i))); return have.size; } }; })();
 function pickLink(id, r, tried) {
   if (!r || !r.play) return null;
+  { const lu = LOCAL.url(id); if (lu && !_deadLink.has(lu) && !(tried && tried.lo)) return { url: lu, kind: 'lo' }; }     // v71
   if (r.src !== 'tt') return { url: r.play, kind: 'tw' };
   if (!(tried && tried.st)) { const su = STARTS.url(id); if (su) return { url: su, kind: 'st' }; }     // v47
   const c = [];
@@ -2764,7 +2772,7 @@ const TOUCH = (() => {
     while (q.length && busy < lanes) {
       if (navigator.onLine === false || document.hidden) { q = []; return; }
       const now = Date.now(); hour = hour.filter(t => t > now - 3600e3); if (hour.length >= 400) { q = []; return; }
-      const id = q.shift(), r = cacheGet(id), pk = (r && r.src === 'tt' && !r.images && !fresh(id) && !control(id) && !STARTS.has(id)) ? pickLink(id, r) : null;
+      const id = q.shift(), r = cacheGet(id), pk = (r && r.src === 'tt' && !r.images && !fresh(id) && !control(id) && !STARTS.has(id) && !LOCAL.has(id)) ? pickLink(id, r) : null;
       if (!pk) continue;
       at.set(id, now); hour.push(now); busy++;
       const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null, t0 = performance.now(), to = setTimeout(() => { try { ac && ac.abort(); } catch (e) {} }, 6000); let ok = true;
