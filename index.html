@@ -454,7 +454,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 62, APP_BUILT = 'Dec 2 6:20 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 63, APP_BUILT = 'Dec 3 8:42 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -3910,9 +3910,9 @@ const PHONETEST = (() => {
     return { id: el.dataset.id.slice(-6), duration: +dur.toFixed(2), rateBefore: seg(0, 450), rateHeld: seg(1000, 2600), rateAfter: seg(2900, 4100), jumpBackS: +back.toFixed(2), longestFreezeMs: maxFreeze, frames: tr.length, trace: tr.filter((r, i) => i % 2 === 0) }; }
   // v57: settings, so a lab session (LAB below) can vary the run; the defaults are v56's run. Bounded: at most 24 swipes
   // (with the grid and look-ahead, <= 40 videos), at most 3 taps and 3 holds, human pace.
-  const DEF = { grid: 1, taps: 3, swipes: 16, pace: 700, rest: 2500, restEvery: 6, frac: 0.28, flick: 80, holds: 2, look: '', set: 0, fresh: 0, share: 1 };
+  const DEF = { grid: 1, taps: 3, swipes: 16, pace: 700, rest: 2500, restEvery: 6, frac: 0.28, flick: 80, holds: 2, look: '', set: 0, fresh: 0, share: 1, deep: 0, gridRest: 0, tapWait: 3000 };
   function opts(o) { o = Object.assign({}, DEF, o || {}); const n = (k, a, b) => { o[k] = Math.max(a, Math.min(b, Math.round(Number(o[k]) || 0))); };
-    n('taps', 0, 3); n('swipes', 0, 24); n('pace', 300, 6000); n('rest', 300, 10000); n('restEvery', 1, 30); n('flick', 40, 400); n('holds', 0, 3); n('set', 0, 199);
+    n('taps', 0, 3); n('swipes', 0, 24); n('pace', 300, 6000); n('rest', 300, 10000); n('restEvery', 1, 30); n('flick', 40, 400); n('holds', 0, 3); n('set', 0, 199); n('gridRest', 0, 10000); n('tapWait', 500, 3000); o.deep = o.deep ? 1 : 0;
     o.frac = Math.max(0.12, Math.min(0.6, Number(o.frac) || DEF.frac)); o.grid = o.grid ? 1 : 0; o.fresh = o.fresh ? 1 : 0; o.share = o.share === 0 || o.share === false ? 0 : 1; o.look = o.look === 'full' || o.look === 'few' ? o.look : ''; return o; }
   async function body(R, O) {
     const all = liveItems().filter(i => !isGone(i.id)); if (all.length < 70) throw new Error('fewer than 70 videos');
@@ -3926,12 +3926,19 @@ const PHONETEST = (() => {
     if (O.fresh) R.forgot = await STARTS.forget(set.map(i => i.id));          // v58: start cold (this set's stored starts removed)
     STARTS.setShare(!!O.share);
     // (1) a resting grid, then up to 3 tile taps
-    openGrid(set, 'Phone test'); const s0 = STARTS.count(); await wait(O.grid ? 6000 : 300); R.gridStoredIn6s = STARTS.count() - s0;
-    const tap = async (i) => { const t = document.querySelector('#gridScroll .thumb-tile[data-id="' + set[i].id + '"]'); if (!t) return { i, missing: 1 };
-      t.click(); const p = { i, at1: null, at3: null }; await wait(1000); p.at1 = probe(); await wait(2000); p.at3 = probe(); return p; };
+    // v63 (Ian, Dec 2: 'doesn't hold a candle to tiktok esp after a deep library scroll/starting in random place'): deep = his
+    // case. The grid is the whole library, jumped to this set's spot (not a 30-video grid that rested 6 s); gridRest = how
+    // long it rests before the tap, tapWait = how long the tapped video is watched before the swipes begin.
+    const gridItems = O.deep ? liveItems() : set;
+    openGrid(gridItems, 'Phone test');
+    if (O.deep) { const gi = gridItems.findIndex(i => i.id === set[0].id); R.deepIndex = gi; R.gridOf = gridItems.length; gridVL.scrollToIndex(Math.max(0, gi)); gridTouchSoon(); }
+    const s0 = STARTS.count(); await wait(O.gridRest || (O.grid ? 6000 : 300)); R.gridStoredIn6s = STARTS.count() - s0;
+    const tap = async (i, total) => { const t = document.querySelector('#gridScroll .thumb-tile[data-id="' + set[i].id + '"]'); if (!t) return { i, missing: 1 };
+      total = total || 3000; t.click(); const p = { i, at1: null, at3: null }; await wait(Math.min(1000, total)); p.at1 = probe(); if (total > 1000) { await wait(total - 1000); p.at3 = probe(); } return p; };
     for (const i of [0, 4, 8].slice(0, O.taps)) { R.taps.push(await tap(i)); document.getElementById('feedBack').click(); await wait(2500); }
     // (2) swipes from a 4th tile (v56: 16 at the cable runs' pace: 0.7 s apart, a 2.5 s rest every 6th)
-    R.taps.push(await tap(9));
+    let last = 9; if (O.deep) { const H = innerHeight; last = [4, 5, 3, 6, 7, 8, 2, 1, 0].find(i => { const t = document.querySelector('#gridScroll .thumb-tile[data-id="' + set[i].id + '"]'), b = t && t.getBoundingClientRect(); return b && b.top >= 0 && b.bottom <= H; }); if (last == null) last = 4; }
+    R.taps.push(await tap(last, O.tapWait));
     for (let k = 0; k < O.swipes; k++) { const gap = (k + 1) % O.restEvery !== 0 ? O.pace : O.rest;
       await wait(gap / 2); R.probes.push(probe()); await wait(gap / 2);
       await until(() => !animating && !dragging, 3000); R.swipes.push(await drag(O.frac, O.flick)); }
@@ -3954,6 +3961,8 @@ const PHONETEST = (() => {
     const seen0 = { a: new Set(Object.keys(SH.a || {})), s: new Set(Object.keys(SH.s || {})) };
     document.addEventListener('pointerdown', onTouch, true); document.addEventListener('touchstart', onTouch, true); document.addEventListener('visibilitychange', onHide);
     try { R.wake = 'no'; if (navigator.wakeLock) { R.wakeLock = await navigator.wakeLock.request('screen'); R.wake = 'on'; } } catch (e) { R.wake = 'refused: ' + (e && e.name); }
+    try { const e = await navigator.storage.estimate(); R.storage = { usage: e.usage, quota: e.quota, persisted: navigator.storage.persisted ? await navigator.storage.persisted() : null }; } catch (e) { R.storage = { error: String(e && e.name) }; }
+    R.screen = [screen.width, screen.height, devicePixelRatio];
     // media events and frame gaps, as the cable runs recorded them
     const sid = (v) => { const s = v.closest && v.closest('[data-id]'); return s ? s.dataset.id.slice(-6) : '-'; };
     const add = (v, what) => { if (run === R && R.rec.length < 1500) R.rec.push([nowT(), sid(v), what, v.readyState, v.networkState, v.paused ? 1 : 0, +v.currentTime.toFixed(2)]); };
