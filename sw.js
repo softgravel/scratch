@@ -6,7 +6,7 @@
 // TikTok's video server lets pages read the bytes (Access-Control-Allow-Origin: *) but hides Content-Range, so the total
 // size comes from Content-Length of a request without a range, and Content-Range is written here.
 // Older releases never ask for v?… addresses, so going back to one is harmless while this worker stays installed.
-const VERSION = 'sw-67';
+const VERSION = 'sw-69';
 // v53: a start can be smaller than 1 MB (`head` per item: a resting grid's tiles get 640 KB in 'few' mode (v54; v53: 384 KB), enough for the
 // first picture and a few seconds); the rest of a video is then fetched from wherever its stored part ends.
 // v49 (v47 froze ~6 s in on Ian's phone, Nov 21 night: the rest of a video was asked for only when the player ran out of
@@ -94,6 +94,7 @@ self.addEventListener('message', (e) => {
   else if (d.op === 'fill') e.waitUntil(Promise.all((d.items || []).filter(x => x && x.id && x.u).map(async ({ id, u, head }) => {
     try { if (await hasStart(id)) tell({ op: 'stored', id, ms: 0, fill: 1 }); else { const x = await fetchStart(id, u, head); tell({ op: 'stored', id, ms: x.ms, total: x.total, bytes: x.bytes, fill: 1 }); } }
     catch (err) { tell({ op: 'failed', id, err: String(err).slice(0, 80), fill: 1 }); } })))
+  else if (d.op === 'lab') { labHold = Math.max(0, Math.min(8000, +d.hold || 0)); shape = d.shape === 'one' || d.shape === 'overlap' ? d.shape : ''; }
   else if (d.op === 'list') storedIds().then(ids => e.source && e.source.postMessage({ op: 'list', ids, version: VERSION }));
   else if (d.op === 'forget') caches.open(CACHE).then(c => Promise.all((d.ids || []).map(id => { mem.delete(id); meta.delete(id); return c.delete(keyOf(id)); }))).then(() => { nStored = -1; return storedIds(); }).then(ids => e.source && e.source.postMessage({ op: 'list', ids, version: VERSION }));   // v58: phone tests that must start cold
   else if (d.op === 'clear') caches.delete(CACHE).then(() => { mem.clear(); meta.clear(); nStored = -1; e.source && e.source.postMessage({ op: 'list', ids: [], version: VERSION }); });
@@ -126,6 +127,11 @@ async function tailFrom(id, u, start) {
   return t;
 }
 const TAILMAX = 4, live = new Set(); let tailQ = [], focusIds = [];
+// v69, for phone tests only (op 'lab'; back to 0 / '' when the test ends or the worker restarts): `labHold` delays the
+// rest of every video by that many ms (a slow TikTok on demand); `shape` = how a stored start and the rest are handed
+// to the player: '' = two answers (the stored part, then the rest when asked: as released), 'overlap' = the second
+// answer begins with the last 128 KB of the stored part, 'one' = a single answer, the stored part then the rest.
+let labHold = 0, shape = '';
 const tailsOn = () => { let n = 0; for (const x of live) if (x.on && !x.done) n++; return n; };
 function tailPump() {
   for (;;) {
@@ -138,6 +144,7 @@ function tailPump() {
 function tailRun(t, busyN) {
   t.on = true; t.ac = new AbortController(); const waited = Date.now() - t.t0;
   (async () => {
+    if (labHold) { await new Promise(r => setTimeout(r, labHold)); if (t.cut) throw new Error('cut'); }
     let r = null, via = 'same server'; const o = { mode: 'cors', credentials: 'omit', headers: { Range: `bytes=${t.start}-${t.end}` }, signal: t.ac.signal };
     if (t.final) { try { r = await fetch(t.final, o); if (r.status !== 206) r = null; } catch (e) { if (t.cut) throw e; r = null; } }
     if (!r) { via = 'link'; r = await fetch(t.u, o); }
@@ -174,6 +181,12 @@ function streamTail(t, a, end) {                                    // bytes a..
       t.wait.push(go); };
     go(); }); }, cancel() { leave(); } });
 }
+function joined(first, rest) {                                       // `first` (bytes already here), then the stream `rest`
+  let rd = null;
+  return new ReadableStream({ start(ctrl) { if (first.byteLength) ctrl.enqueue(first); },
+    pull(ctrl) { if (!rd) rd = rest.getReader(); return rd.read().then(({ done, value }) => { if (done) ctrl.close(); else ctrl.enqueue(value); }, (e) => { try { ctrl.error(e); } catch (x) {} }); },
+    cancel() { try { if (rd) rd.cancel(); else rest.cancel(); } catch (e) {} } });
+}
 function wake(w) { w.splice(0).forEach(g => { try { g(); } catch (e) {} }); }
 const hdr = (a, end, total) => ({ 'Content-Type': 'video/mp4', 'Content-Range': `bytes ${a}-${end}/${total}`, 'Content-Length': String(end - a + 1), 'Accept-Ranges': 'bytes' });
 async function fromNet(u, final, a, b, total) {
@@ -201,7 +214,11 @@ self.addEventListener('fetch', (e) => {
     }
     const s = await info(id, u); if (!s.total) return fromNet(u, '', m ? +m[1] : 0, m && m[2] ? +m[2] : 0, 0);
     const a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], s.total - 1) : s.total - 1;
-    if (a < s.buf.byteLength) { const end = Math.min(b, s.buf.byteLength - 1); return new Response(s.buf.slice(a, end + 1), { status: 206, headers: hdr(a, end, s.total) }); }
+    if (a < s.buf.byteLength) {
+      const S = s.buf.byteLength, cut = S >= s.total ? S : shape === 'one' ? 0 : shape === 'overlap' ? Math.max(0, S - 131072) : S;   // from `cut` on, the stored part and the rest go out as one answer
+      if (a >= cut && S < s.total && b >= S) { const t = await tailFrom(id, u, S);
+        if (t && !t.err) { const end = Math.min(b, t.end); return new Response(joined(s.buf.slice(a), streamTail(t, S, end)), { status: 206, headers: hdr(a, end, s.total) }); } }
+      const end = Math.min(b, (a < cut ? cut : S) - 1); return new Response(s.buf.slice(a, end + 1), { status: 206, headers: hdr(a, end, s.total) }); }
     const t = await tailFrom(id, u, a);
     if (t && !t.err && a >= t.start && a <= t.end) { const end = Math.min(b, t.end); return new Response(streamTail(t, a, end), { status: 206, headers: hdr(a, end, s.total) }); }
     return fromNet(u, s.final, a, b, s.total);
