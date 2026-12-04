@@ -455,7 +455,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 69, APP_BUILT = 'Dec 4 1:35 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 70, APP_BUILT = 'Dec 4 1:49 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -1843,7 +1843,6 @@ function earlyStart(dir) {
   // is muted meanwhile so the two never sound together.
   const cur = slotEls['0'];
   if (!(desiredMuted || !audioUnlocked) && cur && cur._vid && !cur._vid.muted) { cur._vid.muted = true; cur._earlyMuted = true; }
-  startKick(inc, v, 'drag');                                                             // v69
   inc._deferUnmute = 0; v.muted = true; const p = v.play(); if (p) p.catch(()=>{});   // v36: muted while dragging; the sound comes on at the lift (a gesture)
 }
 function earlyStop() {
@@ -1869,7 +1868,7 @@ function startIncoming(dir) {
   DIAG.arm(inc, 'swipe');
   { const nx = feedList[curIndex + 2 * dir]; STARTS.focus([inc.dataset.id, nx && nx.id]); }      // v49
   blessPool();
-  if (inc._vid && inc._vidId === inc.dataset.id) { startKick(inc, inc._vid, 'lift'); playWithSound(inc, inc._vid, true); }   // v69
+  if (inc._vid && inc._vidId === inc.dataset.id) playWithSound(inc, inc._vid, true);
   else if (!inc.classList.contains('unavailable-slide') && cacheGet(inc.dataset.id)) { inc._gestureSound = true; mountSlot(inc, false); }   // v36: a cold video gets its link at the lift, not after the slide
 }
 // v22 (benchmark gap 6): starting a paused video WITH sound costs ~0.3 s before the picture
@@ -2594,15 +2593,14 @@ const STARTS = (() => {
   function quick() { if (swipes.length < 4) return false; const now = performance.now(); if (now - swipes[3] > 4000) return false;
     for (let i = 1; i < 4; i++) if (swipes[i] - swipes[i - 1] > 1500) return false; return true; }
   let mode = 'few'; try { mode = localStorage.getItem('lookahead') === 'full' ? 'full' : 'few'; } catch (e) {}
-  const sw = navigator.serviceWorker, restIn = new Set();
+  const sw = navigator.serviceWorker;
   const ok = () => on && !!sw && !!sw.controller;
   if (sw && !window.__noSW && (!window.__officialBase || window.__swTest)) {
     sw.addEventListener('message', (e) => { const d = e.data || {};
       if (d.op === 'list') { have.clear(); (d.ids || []).forEach(id => have.add(String(id))); on = true; }
       else if (d.op === 'dropped') have.delete(String(d.id));             // v52: the oldest start was removed (cap)
       else if (d.op === 'stored') { have.add(String(d.id)); fillGot(String(d.id), true, d); }   // not logged: up to 10 per swipe would crowd out the rest
-      else if (d.op === 'tail') { if (!d.err) { restIn.add(String(d.id)); if (restIn.size > 300) restIn.delete(restIn.values().next().value); }      // v69: the rest of this video has begun to arrive
-        if (d.err) DIAG.note(d.id, 'rest of the video failed after ' + d.ms + ' ms: ' + d.err, null, 'st');                          // v67: how long the rest took to start arriving
+      else if (d.op === 'tail') { if (d.err) DIAG.note(d.id, 'rest of the video failed after ' + d.ms + ' ms: ' + d.err, null, 'st');                          // v67: how long the rest took to start arriving
         else if (d.ms > 400 || d.waited > 100) DIAG.note(d.id, 'rest of the video: first bytes after ' + d.ms + ' ms' + (d.waited > 100 ? ' (' + d.waited + ' ms of it queued)' : '') + ', ' + d.busy + ' others downloading, ' + d.via, d.ms, 'st'); }
       else if (d.op === 'failed') { const id = String(d.id), n = (failN.get(id) || 0) + 1; failN.set(id, /status 4\d\d/.test(d.err || '') ? 9 : n);
         if (!fillGot(id, false, d)) DIAG.note(d.id, 'storing its start failed: ' + d.err + (failN.get(id) >= 2 ? ' (not asked again this session)' : ''), null, 'st'); } });
@@ -2676,7 +2674,6 @@ const STARTS = (() => {
   function fillAuto() { if (fillWanted() && ok() && !window.__hush && !(fill && !fill.done)) fillStart({}); }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(fillAuto, 3000); });
   return { url, prepare, focus, ok, forget, setShare: (x) => { share = !!x; }, sharing: () => share, has: (id) => have.has(String(id)), count: () => have.size, mode: () => mode,
-    restIn: (id) => restIn.has(String(id)),
     lab(o) { if (ok()) sw.controller.postMessage({ op: 'lab', hold: o && o.hold, shape: o && o.shape }); },      // v69: phone tests only
     fill: { start: fillStart, stop: (why) => fillEnd(why || 'stopped'), info: fillInfo, wanted: fillWanted, auto: fillAuto,
       want(x) { try { if (x) localStorage.setItem('starts-all', '1'); else localStorage.removeItem('starts-all'); } catch (e) {} if (x) fillAuto(); else fillEnd('switched off'); },
@@ -2726,22 +2723,9 @@ function armLinkHedge(el) {
 // the first picture. So: after 1.5 s without movement it is restarted where it is: if paused, simply played again;
 // if waiting for data, on TikTok's other link (or the same link afresh when there is no other). At most 3 tries per
 // video; each one is logged with what the video was doing. window.__noKick turns it off (to compare in test runs).
-// v69 (iPhone, Dec 4 night, every start stored: each late video, 16 in six runs, had readyState 3 at the lift: its stored
-// start loaded while it waited as a neighbour, but the rest of it had brought nothing yet (TikTok's first answer took
-// 0.4-3.5 s), and a player in that state does not begin until more arrives. A video OPENED from its stored start moved
-// in 79-99 ms in every run). So a stored-start video that is not ready when it is swiped to is opened afresh from its
-// stored start, once, like a tap; not when the rest has already begun to arrive (then it starts by itself; the worker
-// reports that, 'tail'). window.__noStartKick turns it off (phone test option `nokick`, to compare).
-function startKick(el, v, when) {
-  const id = el.dataset.id;
-  if (window.__noStartKick || !v || v._dk !== 'st' || v.readyState >= 4 || el._startKick === id || v.currentTime > 0.05 || !v._url || !STARTS.has(id) || STARTS.restIn(id)) return false;
-  el._startKick = id;
-  DIAG.note(id, 'not ready at the ' + when + ' (' + kickState(v) + '): opened afresh from its stored start', null, 'st');
-  const media = el.querySelector('.slide-media'); if (media) media.classList.remove('is-playing');      // its cover shows until the first new frame
-  try { v.src = v._url; DIAG.loadStart(v, id, 'st', 'on screen'); v.load(); v.playbackRate = 1; } catch (e) {}
-  revealWhenPainted(el, v);
-  return true;
-}
+// v70: v69 re-opened a stored-start video that was not ready when swiped to. Measured on the iPhone with the rest of each
+// video held back 3 s (phone test option `hold`): the re-opened video loaded in 50-130 ms and still did not move (ready 3,
+// 2-8 s buffered) until the rest began to arrive, the same as without it. Taken out; a stored start alone does not play there.
 let _kick = { el: null, v: null, t: -1, at: 0, n: 0 };
 function kickState(v) { const b = v.buffered && v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0;
   return 'ready ' + v.readyState + ', net ' + v.networkState + (v.paused ? ', paused' : '') + ', at ' + v.currentTime.toFixed(1) + ' s, buffered to ' + b.toFixed(1) + ' s'; }
@@ -4019,9 +4003,9 @@ const PHONETEST = (() => {
     return { id: el.dataset.id.slice(-6), duration: +dur.toFixed(2), rateBefore: seg(0, 450), rateHeld: seg(1000, 2600), rateAfter: seg(2900, 4100), jumpBackS: +back.toFixed(2), longestFreezeMs: maxFreeze, frames: tr.length, trace: tr.filter((r, i) => i % 2 === 0) }; }
   // v57: settings, so a lab session (LAB below) can vary the run; the defaults are v56's run. Bounded: at most 24 swipes
   // (with the grid and look-ahead, <= 40 videos), at most 3 taps and 3 holds, human pace.
-  const DEF = { grid: 1, taps: 3, swipes: 16, pace: 700, rest: 2500, restEvery: 6, frac: 0.28, flick: 80, holds: 2, look: '', set: 0, fresh: 0, share: 1, deep: 0, gridRest: 0, tapWait: 3000, hold: 0, shape: '', nokick: 0 };
+  const DEF = { grid: 1, taps: 3, swipes: 16, pace: 700, rest: 2500, restEvery: 6, frac: 0.28, flick: 80, holds: 2, look: '', set: 0, fresh: 0, share: 1, deep: 0, gridRest: 0, tapWait: 3000, hold: 0, shape: '' };
   function opts(o) { o = Object.assign({}, DEF, o || {}); const n = (k, a, b) => { o[k] = Math.max(a, Math.min(b, Math.round(Number(o[k]) || 0))); };
-    n('taps', 0, 3); n('swipes', 0, 24); n('pace', 300, 6000); n('rest', 300, 10000); n('restEvery', 1, 30); n('flick', 40, 400); n('holds', 0, 3); n('set', 0, 199); n('gridRest', 0, 10000); n('tapWait', 500, 3000); o.deep = o.deep ? 1 : 0; n('hold', 0, 8000); o.shape = o.shape === 'one' || o.shape === 'overlap' ? o.shape : ''; o.nokick = o.nokick ? 1 : 0;   // v69: lab switches for the worker (see sw.js)
+    n('taps', 0, 3); n('swipes', 0, 24); n('pace', 300, 6000); n('rest', 300, 10000); n('restEvery', 1, 30); n('flick', 40, 400); n('holds', 0, 3); n('set', 0, 199); n('gridRest', 0, 10000); n('tapWait', 500, 3000); o.deep = o.deep ? 1 : 0; n('hold', 0, 8000); o.shape = o.shape === 'one' || o.shape === 'overlap' ? o.shape : '';   // v69: lab switches for the worker (see sw.js)
     o.frac = Math.max(0.12, Math.min(0.6, Number(o.frac) || DEF.frac)); o.grid = o.grid ? 1 : 0; o.fresh = o.fresh ? 1 : 0; o.share = o.share === 0 || o.share === false ? 0 : 1; o.look = o.look === 'full' || o.look === 'few' ? o.look : ''; return o; }
   async function body(R, O) {
     const all = liveItems().filter(i => !isGone(i.id)); if (all.length < 70) throw new Error('fewer than 70 videos');
@@ -4062,7 +4046,7 @@ const PHONETEST = (() => {
   async function start(o, fromLab) {
     if (run) return null; const O = opts(o); lastStart = Date.now(); const banner = document.createElement('div');
     const fi0 = STARTS.fill.info(), refill = fi0.running ? { gap: fi0.gap, lanes: fi0.lanes } : null;      // v66: a fill that was running carries on after the test
-    STARTS.fill.stop('a phone test started'); STARTS.lab({ hold: O.hold, shape: O.shape }); window.__noStartKick = !!O.nokick;
+    STARTS.fill.stop('a phone test started'); STARTS.lab({ hold: O.hold, shape: O.shape });
     banner.id = 'phoneTestBanner'; banner.textContent = 'Phone test running (silent, about 1 minute). Touching the screen stops it.';
     banner.style.cssText = 'position:fixed;left:0;right:0;top:env(safe-area-inset-top,0);z-index:99999;background:rgba(0,0,0,.75);color:#fff;font:13px -apple-system,sans-serif;padding:8px 12px;text-align:center;pointer-events:none';
     const R = run = { kind: 'phone-test', v: APP_VERSION, at: Date.now(), clock0: Date.now() - performance.now(), standalone: !!navigator.standalone, ua: navigator.userAgent,
@@ -4088,7 +4072,7 @@ const PHONETEST = (() => {
     document.removeEventListener('pointerdown', onTouch, true); document.removeEventListener('touchstart', onTouch, true); document.removeEventListener('visibilitychange', onHide);
     try { if (R.wakeLock) R.wakeLock.release(); } catch (e) {} delete R.wakeLock;
     try { closeFeed(); } catch (e) {}
-    STARTS.lab({ hold: 0, shape: '' }); window.__noStartKick = false;
+    STARTS.lab({ hold: 0, shape: '' });
     if (R.lookOwn) { try { STARTS.setMode(R.lookOwn); } catch (e) {} }
     STARTS.setShare(true);
     if (refill && (STARTS.fill.wanted() || !R.stop)) setTimeout(() => { try { if (!run && !STARTS.fill.info().running) STARTS.fill.start(refill); } catch (e) {} }, 1500);   // v66
