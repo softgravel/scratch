@@ -387,6 +387,7 @@
 <body>
 
 <div id="home">
+  <button id="lendBtn" style="display:block;width:100%;margin:0 0 12px;padding:16px 12px;border:0;border-radius:14px;background:#1d4f91;color:#fff;font:600 16px -apple-system,sans-serif">Lend to Claude &middot; 2 hours</button>
   <div id="shuffleTile"><div class="name">Shuffle</div><div class="count" id="shuffleCount"></div></div>
   <button id="homeSearch">&#128269;&nbsp; Search your videos</button>
   <div id="allTile"><div class="name">All Videos</div><div class="count" id="allCount">Loading…</div></div>
@@ -454,7 +455,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 63, APP_BUILT = 'Dec 3 8:42 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 64, APP_BUILT = 'Dec 3 9:08 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -2598,10 +2599,10 @@ const STARTS = (() => {
     sw.addEventListener('message', (e) => { const d = e.data || {};
       if (d.op === 'list') { have.clear(); (d.ids || []).forEach(id => have.add(String(id))); on = true; }
       else if (d.op === 'dropped') have.delete(String(d.id));             // v52: the oldest start was removed (cap)
-      else if (d.op === 'stored') have.add(String(d.id));                 // not logged: up to 10 per swipe would crowd out the rest
+      else if (d.op === 'stored') { have.add(String(d.id)); fillGot(String(d.id), true, d); }   // not logged: up to 10 per swipe would crowd out the rest
       else if (d.op === 'failed') { const id = String(d.id), n = (failN.get(id) || 0) + 1; failN.set(id, /status 4\d\d/.test(d.err || '') ? 9 : n);
-        DIAG.note(d.id, 'storing its start failed: ' + d.err + (failN.get(id) >= 2 ? ' (not asked again this session)' : ''), null, 'st'); } });
-    const ask = () => { if (sw.controller) sw.controller.postMessage({ op: 'list' }); };
+        if (!fillGot(id, false, d)) DIAG.note(d.id, 'storing its start failed: ' + d.err + (failN.get(id) >= 2 ? ' (not asked again this session)' : ''), null, 'st'); } });
+    const ask = () => { if (sw.controller) sw.controller.postMessage({ op: 'list' }); setTimeout(fillAuto, 4000); };
     sw.register('sw.js', { scope: './', updateViaCache: 'none' }).then(() => sw.ready).then(() => {
       if (sw.controller) ask(); else sw.addEventListener('controllerchange', ask, { once: true });
     }).catch(() => {});
@@ -2627,7 +2628,50 @@ const STARTS = (() => {
   // v58: forget the stored starts of these videos (phone tests that must start cold); resolves once the worker has
   function forget(ids) { if (!ok()) return Promise.resolve(0); ids = ids.map(String); return new Promise(res => { const h = (e) => { if ((e.data || {}).op === 'list') { sw.removeEventListener('message', h); res(ids.filter(id => !have.has(id)).length); } };
     sw.addEventListener('message', h); sw.controller.postMessage({ op: 'forget', ids }); setTimeout(() => { sw.removeEventListener('message', h); res(-1); }, 5000); }); }
+  // v64 (Ian, Dec 3 2026: 'on device for first few secs is probably ok'; his Dec 2 verdict: scrolling 'doesn't hold a candle
+  // to tiktok esp after a deep library scroll/starting in random place'). FILL = keep the start (640 KB, a few seconds)
+  // of EVERY video on the phone, so no video starts cold wherever he lands (a stored start opens in ~0.1 s; TikTok's first
+  // answer takes 1-7 s). About 3.2 GB for the whole library. Paced here, one request per `gap` ms and at most `lanes` at
+  // once, never while a video feed is open or the app is hidden; it stops by itself if TikTok keeps refusing or the
+  // phone's storage is full. Setting 'starts-all' = '1' (Library & backup): fills whenever the app is open.
+  let fill = null;
+  const lim = (x, a, b, d) => { x = Number(x); return isFinite(x) && x > 0 ? Math.max(a, Math.min(b, Math.round(x))) : d; };
+  const fillWanted = () => { try { return localStorage.getItem('starts-all') === '1'; } catch (e) { return false; } };
+  const fillable = (id) => !isGone(id) && (failN.get(id) || 0) < 2 && !!redirOf(cacheGet(id));
+  function fillStart(o) { o = o || {}; if (!ok()) return false; if (fill && !fill.done) fillEnd('restarted');
+    const want = []; for (const it of liveItems()) { const id = String(it.id); if (!have.has(id) && fillable(id)) want.push(id); }
+    fill = { want, i: 0, out: new Map(), ok: 0, fail: 0, bad: 0, bytes: 0, ms: [], errs: {}, t0: Date.now(), last: 0, started: 0, done: false, why: '',
+      gap: lim(o.gap, 300, 20000, 1500), lanes: lim(o.lanes, 1, 4, 2), limit: lim(o.n, 1, 20000, 20000), head: lim(o.head, 131072, 1048576, 655360) };
+    fill.timer = setInterval(fillTick, 250); DIAG.note('', 'STORED STARTS: filling ' + Math.min(want.length, fill.limit) + ' videos (one per ' + fill.gap + ' ms, ' + fill.lanes + ' at once)'); fillTick(); return true; }
+  function fillTick() { const f = fill; if (!f || f.done) return; const now = Date.now();
+    for (const [id, t] of f.out) if (now - t > 45000) { f.out.delete(id); f.fail++; f.bad++; f.errs.timeout = (f.errs.timeout || 0) + 1; }
+    if (f.bad >= 8) return fillEnd('stopped: 8 failures in a row (TikTok refusing, or no connection)');
+    const feed = document.getElementById('feed'); if (document.hidden || !ok() || (feed && feed.classList.contains('open'))) return;
+    if (f.out.size < f.lanes && now - f.last >= f.gap && f.started < f.limit) {
+      let id = null; while (f.i < f.want.length) { const c = f.want[f.i++]; if (!have.has(c) && fillable(c)) { id = c; break; } }
+      if (id) { f.out.set(id, now); f.started++; f.last = now; sw.controller.postMessage({ op: 'fill', items: [{ id, u: redirOf(cacheGet(id)), head: f.head }] }); } }
+    if (!f.out.size && (f.i >= f.want.length || f.started >= f.limit)) fillEnd(f.i >= f.want.length ? 'done: every video with a link has its start' : 'done: the ' + f.limit + ' asked for'); }
+  // an answer from the worker about a video this fill asked for (true = it was ours: not logged one by one)
+  function fillGot(id, good, d) { const f = fill; if (!f || f.done || !f.out.has(id)) return !!(d && d.fill);
+    f.out.delete(id);
+    if (good) { f.ok++; f.bad = 0; f.bytes += d.bytes || 0; if (d.ms) { f.ms.push(d.ms); if (f.ms.length > 400) f.ms.shift(); } }
+    else { f.fail++; const e = String(d.err || ''), k = /status (\d+)/.exec(e) ? RegExp.$1 : /Quota/i.test(e) ? 'storage full' : 'network'; f.errs[k] = (f.errs[k] || 0) + 1;
+      if (k === 'storage full') fillEnd('stopped: the phone has no more room for the app'); else if (k !== '404' && k !== '403' && k !== '410') f.bad++; else f.bad = 0; }
+    return true; }
+  function fillEnd(why) { const f = fill; if (!f || f.done) return; f.done = true; f.why = why; f.t1 = Date.now(); clearInterval(f.timer);
+    DIAG.note('', 'STORED STARTS: fill ended (' + why + '): ' + f.ok + ' stored, ' + f.fail + ' failed ' + JSON.stringify(f.errs) + ', ' + Math.round((f.t1 - f.t0) / 1000) + ' s'); }
+  function fillInfo() { let of = 0, got = 0; for (const it of liveItems()) { const id = String(it.id); if (have.has(id)) { of++; got++; } else if (!isGone(id) && redirOf(cacheGet(id))) of++; }
+    const f = fill, o = { wanted: fillWanted(), have: got, of, running: !!f && !f.done };
+    if (f) { const m = f.ms.slice().sort((a, b) => a - b); Object.assign(o, { ok: f.ok, fail: f.fail, errs: f.errs, out: f.out.size, left: Math.max(0, Math.min(f.want.length - f.i, f.limit - f.started)), mb: Math.round(f.bytes / 1048576),
+      medMs: m.length ? m[m.length >> 1] : null, p90Ms: m.length ? m[Math.floor(m.length * 0.9)] : null, gap: f.gap, lanes: f.lanes, secs: Math.round(((f.t1 || Date.now()) - f.t0) / 1000), why: f.why }); }
+    return o; }
+  // the setting is on: carry on whenever the app is open (not during a silent test or while lent: the Mac starts it there)
+  function fillAuto() { if (fillWanted() && ok() && !window.__hush && !(fill && !fill.done)) fillStart({}); }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(fillAuto, 3000); });
   return { url, prepare, focus, ok, forget, setShare: (x) => { share = !!x; }, sharing: () => share, has: (id) => have.has(String(id)), count: () => have.size, mode: () => mode,
+    fill: { start: fillStart, stop: (why) => fillEnd(why || 'stopped'), info: fillInfo, wanted: fillWanted, auto: fillAuto,
+      want(x) { try { if (x) localStorage.setItem('starts-all', '1'); else localStorage.removeItem('starts-all'); } catch (e) {} if (x) fillAuto(); else fillEnd('switched off'); },
+      clear() { try { localStorage.removeItem('starts-all'); } catch (e) {} fillEnd('switched off'); if (ok()) sw.controller.postMessage({ op: 'clear' }); } },
     // v51: 25 / 4 ahead (v50: 15, v47: 10 / 3). v53: 'few' looks 10 ahead while the last 3 swipes came quickly (each < 1.5 s
     // apart): a quick flicker passes those videos anyway, so only the ones never reached cost extra. v53: a resting grid's
     // visible tiles all get a start (in 'few' mode a 384 KB one: Ian's phone, Nov 22-29: grid tap -> moving 1.2 s median
@@ -3673,6 +3717,30 @@ function askLibraryCode() {
     onSubmit: (val) => { toast('Checking the code…'); LIBSYNC.setCode(val).then(err => toast(err || 'Library is loading in the background')); } });
   const inp = document.getElementById('modalInput'); if (inp) { inp.setAttribute('inputmode', 'numeric'); inp.setAttribute('autocomplete', 'off'); }
 }
+// v64: the first seconds of every video kept on the phone (STARTS.fill), so a video starts at once wherever you are in the library
+function startsAllSheet() {
+  const fi = STARTS.fill.info();
+  if (!STARTS.ok()) { toast('Not available yet: open the app once more and try again'); return; }
+  actionSheet({ title: 'Keeps the first few seconds of every video on this phone (about 3 GB in all), so videos start at once anywhere in your library. ' + fi.have + ' of ' + fi.of + ' stored' + (fi.running ? ', filling now.' : '.'), rows: [
+    fi.wanted ? { label: 'Fill now and keep the screen on (put the phone on a charger)', onClick: startsFillNow }
+              : { label: 'Turn on (fills while the app is open, pausing during videos)', onClick: () => { STARTS.fill.want(true); toast('On: filling while the app is open'); } },
+    fi.wanted ? { label: 'Turn off (keeps what is stored)', onClick: () => { STARTS.fill.want(false); toast('Off; ' + fi.have + ' starts kept'); } }
+              : { label: 'Turn on, fill now and keep the screen on', onClick: () => { STARTS.fill.want(true); startsFillNow(); } },
+    { label: 'Turn off and remove the stored starts', onClick: () => confirmModal({ title: 'Remove the stored starts?', message: 'Frees the space. Videos will start more slowly again until they are stored anew.', confirmLabel: 'Remove', destructive: true, onConfirm: () => { STARTS.fill.clear(); toast('Stored starts removed'); } }) }
+  ]});
+}
+// a bar with the count and a screen wake lock while it fills; a touch only removes the bar and lets the screen sleep again
+function startsFillNow() {
+  closeOverlays(); if (!STARTS.fill.info().running) STARTS.fill.start({});
+  let wake = null; const bar = document.createElement('div'); bar.id = 'fillBar';
+  bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:99998;background:rgba(20,60,120,.92);color:#fff;font:13px -apple-system,sans-serif;padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));text-align:center;pointer-events:none';
+  document.body.appendChild(bar);
+  const lock = async () => { try { if (navigator.wakeLock && !wake && !document.hidden) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch (e) { wake = null; } };
+  const paint = () => { const fi = STARTS.fill.info(); bar.textContent = 'Storing starts: ' + fi.have + ' of ' + fi.of + (fi.running ? (wake ? ' · screen kept on' : '') + ' · touch to dismiss' : ' · ' + (fi.why || 'paused')); return fi; };
+  const stop = () => { clearInterval(t); document.removeEventListener('pointerdown', stop, true); document.removeEventListener('visibilitychange', lock); try { if (wake) wake.release(); } catch (e) {} bar.remove(); };
+  const t = setInterval(() => { const fi = paint(); if (!fi.running) { setTimeout(stop, 8000); clearInterval(t); } }, 1000);
+  setTimeout(() => document.addEventListener('pointerdown', stop, true), 400); document.addEventListener('visibilitychange', lock); lock().then(paint);
+}
 document.getElementById('libBtn').onclick = () => {
   const st = LIBSYNC.state();
   actionSheet({ title: 'On this phone: ' + LIB.count() + ' cover images, ' + Object.keys(_metaTS.target).length + ' captions', rows: [
@@ -3685,6 +3753,7 @@ document.getElementById('libBtn').onclick = () => {
     { label: 'Restore categories from a backup', onClick: () => pickFile(importBackup) },
     { label: 'Look ahead: ' + (STARTS.mode() === 'full' ? '10 videos (more data)' : 'next few videos (saves data)') + (STARTS.ok() ? ' · ' + STARTS.count() + ' ready' : ''),
       onClick: () => { STARTS.setMode(STARTS.mode() === 'full' ? 'few' : 'full'); toast(STARTS.mode() === 'full' ? 'Looking 10 videos ahead (more data)' : 'Looking a few videos ahead (saves data)'); } },   // v47
+    (() => { const fi = STARTS.fill.info(); return { label: 'Start of every video on this phone: ' + (fi.wanted ? 'on' : 'off') + ' · ' + fi.have + ' of ' + fi.of + ' stored' + (fi.running ? ' (filling)' : ''), onClick: () => setTimeout(startsAllSheet, 60) }; })(),   // v64
     { label: 'Keep playing when the app is closed: ' + (bgPlay ? 'on' : 'off'), onClick: () => { setBgPlay(!bgPlay); toast(bgPlay ? 'Videos keep playing when the app is closed' : 'Videos stop when the app is closed'); } },   // v44
     { label: 'App status', onClick: appStatus },
     { label: 'Phone test (silent, about 1 minute; results go to the Mac)', onClick: () => PHONETEST.ask() },     // v56
@@ -3952,6 +4021,7 @@ const PHONETEST = (() => {
   let lastStart = 0;
   async function start(o, fromLab) {
     if (run) return null; const O = opts(o); lastStart = Date.now(); const banner = document.createElement('div');
+    STARTS.fill.stop('a phone test started');
     banner.id = 'phoneTestBanner'; banner.textContent = 'Phone test running (silent, about 1 minute). Touching the screen stops it.';
     banner.style.cssText = 'position:fixed;left:0;right:0;top:env(safe-area-inset-top,0);z-index:99999;background:rgba(0,0,0,.75);color:#fff;font:13px -apple-system,sans-serif;padding:8px 12px;text-align:center;pointer-events:none';
     const R = run = { kind: 'phone-test', v: APP_VERSION, at: Date.now(), clock0: Date.now() - performance.now(), standalone: !!navigator.standalone, ua: navigator.userAgent,
@@ -4081,7 +4151,10 @@ const LAB = (() => {
   const poll = () => { const cur = read(); if (st && (!cur || Date.now() > cur.until)) end('time is up'); else listen(); };
   async function run(c) {
     const ok = (o) => reply(Object.assign({ id: c.id, cmd: c.cmd, ok: true }, o || {})), no = (why) => reply({ id: c.id, cmd: c.cmd, ok: false, why });
-    if (c.cmd === 'ping') return ok({ stored: STARTS.count(), look: STARTS.mode(), online: navigator.onLine !== false });
+    if (c.cmd === 'ping') return ok({ stored: STARTS.count(), look: STARTS.mode(), online: navigator.onLine !== false, fill: STARTS.fill.info() });
+    // v64: the Mac may start or stop a fill of stored starts while the phone is lent (bounded in STARTS.fill.start: pace, lanes, count)
+    if (c.cmd === 'fill') { if (PHONETEST.running()) return no('a test is running'); const o = c.opts || {}; const started = STARTS.fill.start({ n: o.n, gap: o.gap, lanes: o.lanes, head: o.head }); return ok({ started, fill: STARTS.fill.info() }); }
+    if (c.cmd === 'fillstop') { STARTS.fill.stop('the Mac stopped it'); return ok({ fill: STARTS.fill.info() }); }
     if (c.cmd === 'end') return end('the Mac ended it'), ok();
     if (c.cmd === 'test') {
       if (PHONETEST.running()) return no('a test is running');
@@ -4110,6 +4183,9 @@ const LAB = (() => {
   // after the app's own reload (update, reload command, trial page) the lending carries on
   let nav = false; try { nav = sessionStorage.getItem('lab-nav') === '1'; sessionStorage.removeItem('lab-nav'); } catch (e) {}
   if (read()) { if (nav) setTimeout(() => go(false), 1500); else { try { localStorage.removeItem(KEY); } catch (e) {} } }     // a fresh open (not our reload) never resumes it
+  // v64 (Ian, Dec 3: 'a big easy button on the app opening screen to lend; that way i can give it back with two taps'):
+  // Home's top button lends for 2 hours at once. The Mac hears of it by itself (the 'lent' reply; phone_lab.js waitlent).
+  document.getElementById('lendBtn').onclick = () => lend(120);
   return { ask, lend, end, on: () => !!st, poll };
 })();
 

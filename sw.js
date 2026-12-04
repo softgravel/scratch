@@ -6,14 +6,17 @@
 // TikTok's video server lets pages read the bytes (Access-Control-Allow-Origin: *) but hides Content-Range, so the total
 // size comes from Content-Length of a request without a range, and Content-Range is written here.
 // Older releases never ask for v?… addresses, so going back to one is harmless while this worker stays installed.
-const VERSION = 'sw-60';
+const VERSION = 'sw-64';
 // v53: a start can be smaller than 1 MB (`head` per item: a resting grid's tiles get 640 KB in 'few' mode (v54; v53: 384 KB), enough for the
 // first picture and a few seconds); the rest of a video is then fetched from wherever its stored part ends.
 // v49 (v47 froze ~6 s in on Ian's phone, Nov 21 night: the rest of a video was asked for only when the player ran out of
 // the stored 1 MB, and TikTok then took 3-7 s): when the app says a video is on screen (and which is next), the rest
 // of each (the next 3 MB) is fetched at once into a growing buffer, and the player's requests are answered from it as it
 // arrives. Nothing stored for a video: fetched from TikTok here too (v47 answered with a redirect).
-const CACHE = 'starts-v1', HEAD = 1048576, KEEP = 150;         // at most 150 starts (~150 MB; v52, was 60), oldest out first
+// v64 (Ian, Dec 3: 'on device for first few secs is probably ok'): the start of EVERY video may be kept (the app's 'fill'),
+// so the cap is far above the library's size (was 150) and the stored ones are counted once, not listed after every save.
+const CACHE = 'starts-v1', HEAD = 1048576, KEEP = 20000;
+let nStored = -1;                                                 // how many starts are stored; -1 = not counted yet
 const meta = new Map();                                           // id -> { total, final } (also kept in the cached response's headers)
 const mem = new Map();                                            // id -> Uint8Array, the most recent few, for speed
 let queue = [], busy = 0;
@@ -30,6 +33,7 @@ async function stored(id) {
   meta.set(id, m); remember(id, buf); return { buf, ...m };
 }
 function remember(id, buf) { mem.delete(id); mem.set(id, buf); while (mem.size > 8) mem.delete(mem.keys().next().value); }
+async function hasStart(id) { if (meta.has(id) && mem.has(id)) return true; const c = await caches.open(CACHE); return !!(await c.match(keyOf(id))); }
 async function storedIds() { const c = await caches.open(CACHE); return (await c.keys()).map(r => decodeURIComponent(r.url.split('/__start/')[1] || '')).filter(Boolean); }
 
 // v58 (phone test, Dec 2, fast flicks over videos not stored yet: a player that reached a video while its start was
@@ -59,7 +63,9 @@ function startFetch(id, u, head) {
       const c = await caches.open(CACHE);
       await c.put(keyOf(id), new Response(buf, { headers: { 'content-type': 'video/mp4', 'x-total': String(m.total), 'x-final': m.final, 'x-at': String(Date.now()) } }));
       meta.set(id, m); remember(id, buf);
-      const keys = await c.keys(); for (let i = 0; i < keys.length - KEEP; i++) { await c.delete(keys[i]); const k = decodeURIComponent(keys[i].url.split('/__start/')[1] || ''); meta.delete(k); mem.delete(k); tell({ op: 'dropped', id: k }); }   // v52: the app is told
+      if (nStored < 0) nStored = (await c.keys()).length; else nStored++;
+      const keys = nStored > KEEP ? await c.keys() : []; if (keys.length) nStored = Math.min(keys.length, KEEP);
+      for (let i = 0; i < keys.length - KEEP; i++) { await c.delete(keys[i]); const k = decodeURIComponent(keys[i].url.split('/__start/')[1] || ''); meta.delete(k); mem.delete(k); tell({ op: 'dropped', id: k }); }   // v52: the app is told
       return { ms: Date.now() - t0, bytes: buf.byteLength, total: m.total };
     } catch (e) { f.err = true; ready(false); throw e; }
     finally { f.done = true; wake(f.wait); inflight.delete(id); }
@@ -82,9 +88,14 @@ self.addEventListener('message', (e) => {
   const d = e.data || {};
   if (d.op === 'prepare') { queue = (d.items || []).filter(x => x && x.id && x.u); pump(); }       // a new list replaces the old one: videos passed by are dropped
   else if (d.op === 'focus') (d.items || []).forEach(x => x && x.id && x.u && stored(x.id).then(s => tailFrom(x.id, x.u, s ? s.buf.byteLength : HEAD)).catch(() => {}));   // v53: from where its start ends
+  // v64: fill = keep the start of every video. The APP paces it (a few at a time, never while a video feed is open) and
+  // sends each one here; this worker only fetches and stores it, and stays alive until it has answered.
+  else if (d.op === 'fill') e.waitUntil(Promise.all((d.items || []).filter(x => x && x.id && x.u).map(async ({ id, u, head }) => {
+    try { if (await hasStart(id)) tell({ op: 'stored', id, ms: 0, fill: 1 }); else { const x = await fetchStart(id, u, head); tell({ op: 'stored', id, ms: x.ms, total: x.total, bytes: x.bytes, fill: 1 }); } }
+    catch (err) { tell({ op: 'failed', id, err: String(err).slice(0, 80), fill: 1 }); } })))
   else if (d.op === 'list') storedIds().then(ids => e.source && e.source.postMessage({ op: 'list', ids, version: VERSION }));
-  else if (d.op === 'forget') caches.open(CACHE).then(c => Promise.all((d.ids || []).map(id => { mem.delete(id); meta.delete(id); return c.delete(keyOf(id)); }))).then(() => storedIds()).then(ids => e.source && e.source.postMessage({ op: 'list', ids, version: VERSION }));   // v58: phone tests that must start cold
-  else if (d.op === 'clear') caches.delete(CACHE).then(() => { mem.clear(); meta.clear(); e.source && e.source.postMessage({ op: 'list', ids: [], version: VERSION }); });
+  else if (d.op === 'forget') caches.open(CACHE).then(c => Promise.all((d.ids || []).map(id => { mem.delete(id); meta.delete(id); return c.delete(keyOf(id)); }))).then(() => { nStored = -1; return storedIds(); }).then(ids => e.source && e.source.postMessage({ op: 'list', ids, version: VERSION }));   // v58: phone tests that must start cold
+  else if (d.op === 'clear') caches.delete(CACHE).then(() => { mem.clear(); meta.clear(); nStored = -1; e.source && e.source.postMessage({ op: 'list', ids: [], version: VERSION }); });
 });
 
 async function sizeOf(u) {
