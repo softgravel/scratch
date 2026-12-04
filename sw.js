@@ -6,7 +6,7 @@
 // TikTok's video server lets pages read the bytes (Access-Control-Allow-Origin: *) but hides Content-Range, so the total
 // size comes from Content-Length of a request without a range, and Content-Range is written here.
 // Older releases never ask for v?… addresses, so going back to one is harmless while this worker stays installed.
-const VERSION = 'sw-64';
+const VERSION = 'sw-67';
 // v53: a start can be smaller than 1 MB (`head` per item: a resting grid's tiles get 640 KB in 'few' mode (v54; v53: 384 KB), enough for the
 // first picture and a few seconds); the rest of a video is then fetched from wherever its stored part ends.
 // v49 (v47 froze ~6 s in on Ian's phone, Nov 21 night: the rest of a video was asked for only when the player ran out of
@@ -20,7 +20,7 @@ let nStored = -1;                                                 // how many st
 const meta = new Map();                                           // id -> { total, final } (also kept in the cached response's headers)
 const mem = new Map();                                            // id -> Uint8Array, the most recent few, for speed
 let queue = [], busy = 0;
-const TAIL = 3 * 1048576, tails = new Map();                     // id -> { start, end, buf, got, done, err, wait: [] } (at most 3)
+const TAIL = 3 * 1048576, tails = new Map();                     // id -> { start, end, buf, got, done, err, wait: [] } (the newest 8; v67: see tailFrom)
 const LANES = 10;                                                 // v50: 5 at once (v49: 2 could not keep up with quick flicking at night; the phone loads several at once barely slower, Nov 21)
 const keyOf = (id) => new Request(self.registration.scope + '__start/' + encodeURIComponent(id));
 self.addEventListener('install', () => self.skipWaiting());
@@ -87,7 +87,8 @@ function pump() {
 self.addEventListener('message', (e) => {
   const d = e.data || {};
   if (d.op === 'prepare') { queue = (d.items || []).filter(x => x && x.id && x.u); pump(); }       // a new list replaces the old one: videos passed by are dropped
-  else if (d.op === 'focus') (d.items || []).forEach(x => x && x.id && x.u && stored(x.id).then(s => tailFrom(x.id, x.u, s ? s.buf.byteLength : HEAD)).catch(() => {}));   // v53: from where its start ends
+  else if (d.op === 'focus') { focusIds = (d.items || []).filter(x => x && x.id).map(x => String(x.id)); tailTidy();                               // v67: what is on screen / next; the rest may be cancelled
+    (d.items || []).forEach(x => x && x.id && x.u && stored(x.id).then(s => tailFrom(x.id, x.u, s ? s.buf.byteLength : HEAD)).catch(() => {})); }   // v53: from where its start ends
   // v64: fill = keep the start of every video. The APP paces it (a few at a time, never while a video feed is open) and
   // sends each one here; this worker only fetches and stores it, and stays alive until it has answered.
   else if (d.op === 'fill') e.waitUntil(Promise.all((d.items || []).filter(x => x && x.id && x.u).map(async ({ id, u, head }) => {
@@ -108,36 +109,70 @@ async function info(id, u) {                                       // total size
   const x = await sizeOf(u); meta.set(id, x); return { buf: new Uint8Array(0), ...x };
 }
 // the rest of a video from `start`: one request, kept as it arrives; requests inside it wait for their bytes
+// v67 (iPhone, Dec 4 night, Ian's case with every start stored: 12 videos in a row sat on their first frame, their stored
+// start loaded but the rest never arriving, while the page's own request to TikTok was answered in under a second). A
+// download of the rest (up to 3 MB) used to run to its end even after the video was swiped past, and TikTok's video
+// server takes few connections at once, so in a burst over large videos the new ones queued behind the old. Now: a
+// download nobody reads any more (and the app is not focused on) is cancelled; at most TAILMAX run at once, the videos
+// on screen / next first; and the app is told how long each took to bring its first bytes ('tail').
 async function tailFrom(id, u, start) {
   const old = tails.get(id); if (old && !old.err && start >= old.start && start <= old.start + old.got + 262144) return old;
   const s = await info(id, u); if (!s.total || start >= s.total) return null;
-  const t = { start, end: Math.min(s.total, start + TAIL) - 1, buf: new Uint8Array(Math.min(s.total, start + TAIL) - start), got: 0, done: false, err: false, wait: [] };
-  tails.delete(id); tails.set(id, t); while (tails.size > 3) tails.delete(tails.keys().next().value);
-  (async () => {
-    let r = null; const rg = { Range: `bytes=${t.start}-${t.end}` };
-    if (s.final) { try { r = await fetch(s.final, { mode: 'cors', credentials: 'omit', headers: rg }); if (r.status !== 206) r = null; } catch (e) { r = null; } }
-    if (!r) r = await fetch(u, { mode: 'cors', credentials: 'omit', headers: rg });
-    if (r.status !== 206 || !r.body) throw new Error('status ' + r.status);
-    const rd = r.body.getReader();
-    for (;;) { const { done, value } = await rd.read(); if (done) break; const n = Math.min(value.byteLength, t.buf.byteLength - t.got); if (n > 0) { t.buf.set(value.subarray(0, n), t.got); t.got += n; } wake(t.wait); if (t.got >= t.buf.byteLength) break; }
-    try { rd.cancel(); } catch (e) {}
-  })().catch(() => { t.err = true; }).finally(() => { t.done = true; wake(t.wait); });
+  const t = { id, u, final: s.final, start, end: Math.min(s.total, start + TAIL) - 1, buf: new Uint8Array(Math.min(s.total, start + TAIL) - start), got: 0, done: false, err: false, wait: [],
+    users: 0, on: false, cut: false, ac: null, t0: Date.now() };
+  tails.delete(id); tails.set(id, t); live.add(t);
+  while (tails.size > 8) { const k = tails.keys().next().value, x = tails.get(k); tails.delete(k); if (x && !x.users) tailCut(x); }
+  tailQ.push(t); tailPump();
   return t;
 }
+const TAILMAX = 4, live = new Set(); let tailQ = [], focusIds = [];
+const tailsOn = () => { let n = 0; for (const x of live) if (x.on && !x.done) n++; return n; };
+function tailPump() {
+  for (;;) {
+    let i = tailQ.findIndex(t => focusIds.includes(t.id)); const focused = i >= 0; if (i < 0) i = 0;
+    const t = tailQ[i]; if (!t) return;
+    const n = tailsOn(); if (n >= TAILMAX + (focused ? 2 : 0)) return;
+    tailQ.splice(i, 1); tailRun(t, n);
+  }
+}
+function tailRun(t, busyN) {
+  t.on = true; t.ac = new AbortController(); const waited = Date.now() - t.t0;
+  (async () => {
+    let r = null, via = 'same server'; const o = { mode: 'cors', credentials: 'omit', headers: { Range: `bytes=${t.start}-${t.end}` }, signal: t.ac.signal };
+    if (t.final) { try { r = await fetch(t.final, o); if (r.status !== 206) r = null; } catch (e) { if (t.cut) throw e; r = null; } }
+    if (!r) { via = 'link'; r = await fetch(t.u, o); }
+    if (r.status !== 206 || !r.body) throw new Error('status ' + r.status);
+    const rd = r.body.getReader(); let first = true;
+    for (;;) { const { done, value } = await rd.read(); if (done) break;
+      if (first) { first = false; tell({ op: 'tail', id: t.id, ms: Date.now() - t.t0, waited, via, busy: busyN }); }
+      const n = Math.min(value.byteLength, t.buf.byteLength - t.got); if (n > 0) { t.buf.set(value.subarray(0, n), t.got); t.got += n; } wake(t.wait); if (t.got >= t.buf.byteLength) break; }
+    try { rd.cancel(); } catch (e) {}
+  })().catch((e) => { t.err = true; if (!t.cut) tell({ op: 'tail', id: t.id, ms: Date.now() - t.t0, waited, err: String(e).slice(0, 60), busy: busyN }); })
+     .finally(() => { t.done = true; live.delete(t); wake(t.wait); tailPump(); });
+}
+function tailCut(t) {                                               // nobody wants it any more
+  if (t.done || t.cut) return; t.cut = true; t.err = true; if (tails.get(t.id) === t) tails.delete(t.id);
+  const i = tailQ.indexOf(t);
+  if (i >= 0) { tailQ.splice(i, 1); t.done = true; live.delete(t); wake(t.wait); }
+  else { try { t.ac && t.ac.abort(); } catch (e) {} }
+}
+function tailTidy() { const now = Date.now(); for (const t of [...live]) if (!t.users && !focusIds.includes(t.id) && now - t.t0 > 400) tailCut(t); tailPump(); }
 // v60 (phone, Dec 2): a player that stops reading (swiped away) cancels its stream; its waiting callback then threw
 // inside the download loop ('ReadableStreamDefaultController is not in a state where chunk can be enqueued') and the
 // whole stored start failed (and, twice, was never asked for again). A cancelled stream now stops listening, and
 // waiters are called so that one failing can never break the download.
 function streamTail(t, a, end) {                                    // bytes a..end (inside t) as they arrive
-  let pos = a, gone = false;
+  let pos = a, gone = false; const tail = 'users' in t;            // v67: a rest-of-video download counts its readers (a start being stored does not)
+  const leave = () => { if (gone) return; gone = true; if (tail) { t.users--; setTimeout(tailTidy, 500); } };
+  if (tail) t.users++;
   return new ReadableStream({ pull(ctrl) { return new Promise((res) => {
     const go = () => { if (gone) { res(); return; } const have = t.start + t.got;
       try {
-        if (pos < have) { const stop = Math.min(have, end + 1); ctrl.enqueue(t.buf.slice(pos - t.start, stop - t.start)); pos = stop; if (pos > end) ctrl.close(); res(); return; }
-        if (t.err || t.done) { ctrl.error(new Error('tail ended')); res(); return; }
-      } catch (e) { gone = true; res(); return; }
+        if (pos < have) { const stop = Math.min(have, end + 1); ctrl.enqueue(t.buf.slice(pos - t.start, stop - t.start)); pos = stop; if (pos > end) { ctrl.close(); leave(); } res(); return; }
+        if (t.err || t.done) { ctrl.error(new Error('tail ended')); leave(); res(); return; }
+      } catch (e) { leave(); res(); return; }
       t.wait.push(go); };
-    go(); }); }, cancel() { gone = true; } });
+    go(); }); }, cancel() { leave(); } });
 }
 function wake(w) { w.splice(0).forEach(g => { try { g(); } catch (e) {} }); }
 const hdr = (a, end, total) => ({ 'Content-Type': 'video/mp4', 'Content-Range': `bytes ${a}-${end}/${total}`, 'Content-Length': String(end - a + 1), 'Accept-Ranges': 'bytes' });

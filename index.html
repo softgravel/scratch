@@ -455,7 +455,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 66, APP_BUILT = 'Dec 4 12:25 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 67, APP_BUILT = 'Dec 4 12:51 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -2600,6 +2600,8 @@ const STARTS = (() => {
       if (d.op === 'list') { have.clear(); (d.ids || []).forEach(id => have.add(String(id))); on = true; }
       else if (d.op === 'dropped') have.delete(String(d.id));             // v52: the oldest start was removed (cap)
       else if (d.op === 'stored') { have.add(String(d.id)); fillGot(String(d.id), true, d); }   // not logged: up to 10 per swipe would crowd out the rest
+      else if (d.op === 'tail') { if (d.err) DIAG.note(d.id, 'rest of the video failed after ' + d.ms + ' ms: ' + d.err, null, 'st');                          // v67: how long the rest took to start arriving
+        else if (d.ms > 400 || d.waited > 100) DIAG.note(d.id, 'rest of the video: first bytes after ' + d.ms + ' ms' + (d.waited > 100 ? ' (' + d.waited + ' ms of it queued)' : '') + ', ' + d.busy + ' others downloading, ' + d.via, d.ms, 'st'); }
       else if (d.op === 'failed') { const id = String(d.id), n = (failN.get(id) || 0) + 1; failN.set(id, /status 4\d\d/.test(d.err || '') ? 9 : n);
         if (!fillGot(id, false, d)) DIAG.note(d.id, 'storing its start failed: ' + d.err + (failN.get(id) >= 2 ? ' (not asked again this session)' : ''), null, 'st'); } });
     const ask = () => { if (sw.controller) sw.controller.postMessage({ op: 'list' }); setTimeout(fillAuto, 4000); };
