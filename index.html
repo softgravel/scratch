@@ -455,7 +455,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 65, APP_BUILT = 'Dec 3 9:29 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 66, APP_BUILT = 'Dec 4 12:25 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -3965,7 +3965,10 @@ const PHONETEST = (() => {
   // time has advanced. `o.mv` = ms to moving (null = not moving within 3 s or before the next swipe), `o.photo` = a photo
   // post (no video: left out of the count), `o.k` = which link it played from, `o.rs` = readyState at the lift.
   function watch(el, o) { if (!el) { o.none = 1; return; } const t0 = performance.now(), R0 = run; o.vid = (el.dataset.id || '').slice(-6);
-    if (el.querySelector('.photos')) { o.photo = 1; return; }
+    if (el.querySelector('.photos')) { o.photo = 1; o.pic = null; const pid = el.dataset.id;      // v66: a photo post: ms from the lift to its first picture being loaded (0 = already there)
+      const g = () => { if (run !== R0 || R0.stop || el.dataset.id !== pid || performance.now() - t0 > 3000) return;
+        const im = el.querySelector('.photos img'); if (im && im.complete && im.naturalWidth > 0) { o.pic = Math.round(performance.now() - t0); return; } requestAnimationFrame(g); };
+      g(); return; }
     let v = el._vid, c0 = v ? v.currentTime : null; o.rs = v ? v.readyState : -1; o.mv = null; const my = (R0.watchN = (R0.watchN || 0) + 1);
     const f = () => { if (run !== R0 || R0.stop || R0.watchN !== my || performance.now() - t0 > 3000) return;
       const w = el._vid; if (w !== v) { v = w; c0 = v ? v.currentTime : null; }
@@ -4033,6 +4036,7 @@ const PHONETEST = (() => {
   let lastStart = 0;
   async function start(o, fromLab) {
     if (run) return null; const O = opts(o); lastStart = Date.now(); const banner = document.createElement('div');
+    const fi0 = STARTS.fill.info(), refill = fi0.running ? { gap: fi0.gap, lanes: fi0.lanes } : null;      // v66: a fill that was running carries on after the test
     STARTS.fill.stop('a phone test started');
     banner.id = 'phoneTestBanner'; banner.textContent = 'Phone test running (silent, about 1 minute). Touching the screen stops it.';
     banner.style.cssText = 'position:fixed;left:0;right:0;top:env(safe-area-inset-top,0);z-index:99999;background:rgba(0,0,0,.75);color:#fff;font:13px -apple-system,sans-serif;padding:8px 12px;text-align:center;pointer-events:none';
@@ -4061,6 +4065,7 @@ const PHONETEST = (() => {
     try { closeFeed(); } catch (e) {}
     if (R.lookOwn) { try { STARTS.setMode(R.lookOwn); } catch (e) {} }
     STARTS.setShare(true);
+    if (refill && (STARTS.fill.wanted() || !R.stop)) setTimeout(() => { try { if (!run && !STARTS.fill.info().running) STARTS.fill.start(refill); } catch (e) {} }, 1500);   // v66
     let n = 0; for (const k of Object.keys(SH.a || {})) if (!seen0.a.has(k)) { delete SH.a[k]; n++; } for (const k of Object.keys(SH.s || {})) if (!seen0.s.has(k)) { delete SH.s[k]; n++; } if (n) saveSH(true); R.seenRemoved = n;
     DIAG.note('', 'TEST RUN end' + (R.stopped ? ' (stopped: ' + R.stopped + ')' : R.error ? ' (error: ' + R.error + ')' : ''));
     R.log = DIAG.data().log.filter(l => l[0] >= R.logFrom); R.videosTouched = new Set(R.log.map(l => l[1]).filter(Boolean)).size;
