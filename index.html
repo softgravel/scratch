@@ -455,7 +455,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 64, APP_BUILT = 'Dec 3 9:08 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 65, APP_BUILT = 'Dec 3 9:29 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -3958,8 +3958,20 @@ const PHONETEST = (() => {
     const step = () => { if (!run || run.stop) { ev('pointercancel', x, y0); res(null); return; }
       const k = Math.min(1, (performance.now() - t0) / ms), y = y0 - D * k; ev('pointermove', x, y);
       if (_earlyDir && !early) early = Math.round(performance.now() - t0);
-      if (k < 1) requestAnimationFrame(step); else { ev('pointerup', x, y); res({ early, idx: curIndex, t: nowT() }); } };
+      if (k < 1) requestAnimationFrame(step); else { const inc = slotEls['1'] || null; ev('pointerup', x, y); const o = { early, idx: curIndex, t: nowT() }; watch(inc, o); res(o); } };
     requestAnimationFrame(step); }); }
+  // v65: the test times every swipe itself (v64's count leaned on DIAG's 'swiped to' lines, and DIAG logs nothing for some
+  // videos that play fine, and nothing for photo posts). From the lift: the first frame on which the incoming video's
+  // time has advanced. `o.mv` = ms to moving (null = not moving within 3 s or before the next swipe), `o.photo` = a photo
+  // post (no video: left out of the count), `o.k` = which link it played from, `o.rs` = readyState at the lift.
+  function watch(el, o) { if (!el) { o.none = 1; return; } const t0 = performance.now(), R0 = run; o.vid = (el.dataset.id || '').slice(-6);
+    if (el.querySelector('.photos')) { o.photo = 1; return; }
+    let v = el._vid, c0 = v ? v.currentTime : null; o.rs = v ? v.readyState : -1; o.mv = null; const my = (R0.watchN = (R0.watchN || 0) + 1);
+    const f = () => { if (run !== R0 || R0.stop || R0.watchN !== my || performance.now() - t0 > 3000) return;
+      const w = el._vid; if (w !== v) { v = w; c0 = v ? v.currentTime : null; }
+      else if (v && c0 !== null && v.currentTime !== c0 && !v.paused) { o.mv = Math.round(performance.now() - t0); o.k = v._dk || ''; return; }
+      requestAnimationFrame(f); };
+    requestAnimationFrame(f); }
   async function until(f, ms) { const t = performance.now(); while (performance.now() - t < ms) { if (run.stop) return false; try { if (f()) return true; } catch (e) {} await sleep(100); } return false; }
   async function wait(ms) { const t = performance.now(); while (performance.now() - t < ms) { if (run.stop) throw new Error('stopped'); await sleep(Math.min(100, ms)); } }
   // one 2 s hold for 2x: the picture's time every frame from 0.5 s before to 1.5 s after
@@ -4153,7 +4165,7 @@ const LAB = (() => {
     const ok = (o) => reply(Object.assign({ id: c.id, cmd: c.cmd, ok: true }, o || {})), no = (why) => reply({ id: c.id, cmd: c.cmd, ok: false, why });
     if (c.cmd === 'ping') return ok({ stored: STARTS.count(), look: STARTS.mode(), online: navigator.onLine !== false, fill: STARTS.fill.info() });
     // v64: the Mac may start or stop a fill of stored starts while the phone is lent (bounded in STARTS.fill.start: pace, lanes, count)
-    if (c.cmd === 'fill') { if (PHONETEST.running()) return no('a test is running'); const o = c.opts || {}; const started = STARTS.fill.start({ n: o.n, gap: o.gap, lanes: o.lanes, head: o.head }); return ok({ started, fill: STARTS.fill.info() }); }
+    if (c.cmd === 'fill') { if (PHONETEST.running()) return no('a test is running'); const o = c.opts || {}; if (o.on) STARTS.fill.want(true); const started = STARTS.fill.start({ n: o.n, gap: o.gap, lanes: o.lanes, head: o.head }); return ok({ started, fill: STARTS.fill.info() }); }
     if (c.cmd === 'fillstop') { STARTS.fill.stop('the Mac stopped it'); return ok({ fill: STARTS.fill.info() }); }
     if (c.cmd === 'end') return end('the Mac ended it'), ok();
     if (c.cmd === 'test') {
