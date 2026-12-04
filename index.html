@@ -455,7 +455,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 67, APP_BUILT = 'Dec 4 12:51 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 68, APP_BUILT = 'Dec 4 1:08 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -2605,9 +2605,12 @@ const STARTS = (() => {
       else if (d.op === 'failed') { const id = String(d.id), n = (failN.get(id) || 0) + 1; failN.set(id, /status 4\d\d/.test(d.err || '') ? 9 : n);
         if (!fillGot(id, false, d)) DIAG.note(d.id, 'storing its start failed: ' + d.err + (failN.get(id) >= 2 ? ' (not asked again this session)' : ''), null, 'st'); } });
     const ask = () => { if (sw.controller) sw.controller.postMessage({ op: 'list' }); setTimeout(fillAuto, 4000); };
-    sw.register('sw.js', { scope: './', updateViaCache: 'none' }).then(() => sw.ready).then(() => {
-      if (sw.controller) ask(); else sw.addEventListener('controllerchange', ask, { once: true });
-    }).catch(() => {});
+    // v68 (iPhone, Dec 4: after the update to v67, which brought a new worker, the app reported 0 stored starts until it was
+    // reloaded): the list was asked for once, from the old worker as it was being replaced, and never came. Now it is asked
+    // for again whenever the worker changes, and every 3 s until it has come.
+    const askUntil = (n) => { ask(); if (n > 0) setTimeout(() => { if (!on) askUntil(n - 1); }, 3000); };
+    sw.addEventListener('controllerchange', () => askUntil(5));
+    sw.register('sw.js', { scope: './', updateViaCache: 'none' }).then(() => sw.ready).then(() => { askUntil(5); }).catch(() => {});
   }
   const redirOf = (r) => r && r.src === 'tt' && !r.images ? (r.viaRedir ? r.play : r.redir) || '' : '';
   // v58: also a video asked for and not stored yet: the worker shares its download in progress (or starts it), so the
