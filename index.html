@@ -455,7 +455,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 71, APP_BUILT = 'Dec 4 3:37 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 72, APP_BUILT = 'Dec 5 3:08 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -796,7 +796,12 @@ function coverExpiry(u) {
   const m = /[?&]x-expires=(\d{9,11})/.exec(u || ''); const x = m ? Number(m[1]) * 1000 : 0;
   return (x > Date.now() && x < Date.now() + 72 * 3600e3) ? x : 0;
 }
-function isGone(id) { const e = thumbCache[id]; return !!(e && e.gone && Date.now() - e.t < GONE_TTL); }
+// v71/v72: whole copies of videos, inside the native app only (on the phone, or passed through from the archive at home).
+// v72: a video with a copy plays from it even when TikTok has no link for it any more or has deleted it.
+const LOCAL = (() => { const S = window.__FAVSHELL__ || {}; const base = typeof S.videoBase === 'string' ? S.videoBase : ''; const have = new Set(Array.isArray(S.videos) ? S.videos.map(String) : []);
+  return { has: (id) => !!base && have.has(String(id)), url: (id) => (base && have.has(String(id))) ? base + String(id) + '.mp4' : '', count: () => base ? have.size : 0,
+    add(ids) { (ids || []).forEach(i => have.add(String(i))); return have.size; }, drop(ids) { (ids || []).forEach(i => have.delete(String(i))); return have.size; } }; })();
+function isGone(id) { if (LOCAL.has(id)) return false; const e = thumbCache[id]; return !!(e && e.gone && Date.now() - e.t < GONE_TTL); }
 
 /* ---- persistent caches (victor): IndexedDB instead of localStorage ----
    localStorage is capped at ~5 MB per site and the caption index alone outgrows
@@ -1083,7 +1088,7 @@ function bindThumb(imgEl, id, priority, onGone) {
 
   const apply = (r) => {
     if (!alive()) return;
-    if (r.gone) { if (onGone) onGone(); return; }
+    if (r.gone) { if (onGone && !LOCAL.has(id)) onGone(); return; }     // v72: deleted at TikTok but there is a whole copy: not 'unavailable'
     if (r.retry) {
       // Try again while this tile is still on screen, backing off each time.
       if (++attempts > 6) return;
@@ -2318,6 +2323,7 @@ function cacheGet(id){
   const r=_rvMem.get(String(id)); if (r && r.src === 'tt' && _ttDead.has(String(id))) return null;
   if (rvFresh(r)) return r;
   if (r && r.redir && Date.now() - r.ts < 30 * 86400e3) return { play: r.redir, ts: r.ts, poster: r.poster, src: 'tt', viaRedir: true };
+  { const lu = LOCAL.url(id); if (lu && !_deadLink.has(lu)) return { play: lu, ts: Date.now(), src: 'lo' }; }     // v72: no link, but a whole copy
   return null;
 }
 function cacheSet(id,d){ const r={play:d.play,ts:Date.now(),exp:playExpiry(d.play)}; if (d.poster) r.poster=d.poster;
@@ -2691,12 +2697,10 @@ const STARTS = (() => {
 // v71: inside the native shell a whole copy of a video may be on the phone (the shell says which ones and where:
 // window.__FAVSHELL__.videoBase + videos). Such a copy is played first; nothing else changes: if it does not load, the
 // player's error marks that address dead and the usual links are used, and outside the shell this is empty.
-const LOCAL = (() => { const S = window.__FAVSHELL__ || {}; const base = typeof S.videoBase === 'string' ? S.videoBase : ''; const have = new Set(Array.isArray(S.videos) ? S.videos.map(String) : []);
-  return { has: (id) => !!base && have.has(String(id)), url: (id) => (base && have.has(String(id))) ? base + String(id) + '.mp4' : '', count: () => base ? have.size : 0,
-    add(ids) { (ids || []).forEach(i => have.add(String(i))); return have.size; }, drop(ids) { (ids || []).forEach(i => have.delete(String(i))); return have.size; } }; })();
 function pickLink(id, r, tried) {
   if (!r || !r.play) return null;
-  { const lu = LOCAL.url(id); if (lu && !_deadLink.has(lu) && !(tried && tried.lo)) return { url: lu, kind: 'lo' }; }     // v71
+  { const lu = LOCAL.url(id); if (lu && !_deadLink.has(lu) && (r.src === 'lo' || !(tried && tried.lo))) return { url: lu, kind: 'lo' }; }     // v71; v72: a copy with no link behind it is offered again
+  if (r.src === 'lo') return null;     // v72: the copy failed and there is no link: the caller asks the usual source
   if (r.src !== 'tt') return { url: r.play, kind: 'tw' };
   if (!(tried && tried.st)) { const su = STARTS.url(id); if (su) return { url: su, kind: 'st' }; }     // v47
   const c = [];
