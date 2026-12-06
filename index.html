@@ -460,7 +460,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 78, APP_BUILT = 'Dec 6 3:52 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 79, APP_BUILT = 'Dec 6 4:25 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -1619,9 +1619,51 @@ function closeFeed() {
   document.getElementById('feed').classList.remove('open');
   curIndex = -1;
   if (feedMode === 'shuffle') saveSH(true);
-  feedMode = 'list'; paintShuffleBar();
+  feedMode = 'list'; paintShuffleBar(); paintPreviewBar();
 }
-document.getElementById('feedBack').onclick = () => { const wasShuffle = feedMode === 'shuffle'; closeFeed(); if (wasShuffle) renderHome(); else openGrid(gridList, gridLabel, true); };
+document.getElementById('feedBack').onclick = () => { const wasShuffle = feedMode === 'shuffle', wasLink = feedLabel === LINK_LABEL; closeFeed(); if (wasShuffle || wasLink || !gridLabel) renderHome(); else openGrid(gridList, gridLabel, true); };
+/* ---- v79: watch a video from a link WITHOUT adding it (the native app hands one over: favorites-open://watch?url=…,
+   from its Safari extension). The video plays in a one-video feed; a Save / Close bar sits above the feed's bar. Saving
+   goes through the same import as everything else (own save: unfiled; sent by someone: Shared with me, then 'Who sent it?').
+   Nothing is stored until Save. */
+const LINK_LABEL = 'From a link';
+function paintPreviewBar() {
+  let bar = document.getElementById('previewBar');
+  if (feedMode !== 'preview') { if (bar) bar.remove(); return; }
+  if (bar) return;
+  bar = document.createElement('div'); bar.id = 'previewBar';
+  bar.style.cssText = 'position:absolute;left:0;right:0;bottom:calc(var(--feedbar) + 14px);z-index:9;display:flex;justify-content:center;gap:10px;pointer-events:none';
+  const btn = (text, primary, fn) => { const b = document.createElement('button'); b.textContent = text; b.onclick = (e) => { e.stopPropagation(); fn(); };
+    b.style.cssText = 'pointer-events:auto;border:0;border-radius:999px;padding:11px 22px;font:600 15px -apple-system,system-ui,sans-serif;' + (primary ? 'background:#fff;color:#000' : 'background:rgba(40,40,40,.85);color:#fff'); return b; };
+  bar.appendChild(btn('Save', true, () => { const it = feedList[curIndex]; if (it) previewSaveSheet(it); }));
+  bar.appendChild(btn('Close', false, () => document.getElementById('feedBack').onclick()));
+  document.getElementById('feed').appendChild(bar);
+}
+function previewSave(item, shared) {
+  return runImport({ from: '', ids: [item.id], shorts: [], ig: 0, igs: [], bad: 0, saved: !shared, info: {} }).then(r => {
+    const real = state.items.find(i => i.id === item.id);
+    if (real && feedList[curIndex] === item) { feedList[curIndex] = real; const el = slotEls['0'], c = el && el.querySelector('.slide-cat'); if (c) c.textContent = catLine(real); }
+    if (feedMode === 'preview' && real) { feedMode = 'list'; paintPreviewBar(); }
+    toast(r.added ? (shared ? 'Saved to “Shared with me”' : 'Saved to your library') : r.deletedForGood ? 'You deleted this one for good earlier' : 'Already in your library');
+    if (r.added && shared) setTimeout(() => senderModal(item.id, true), 60);
+    return r;
+  });
+}
+function previewSaveSheet(item) {
+  actionSheet({ title: 'Save this video?', rows: [
+    { label: 'Save to my library', onClick: () => previewSave(item, false) },
+    { label: 'Someone sent it to me…', onClick: () => previewSave(item, true) } ] });
+}
+window.__favWatch = (link) => {
+  const m = /(?:\/video\/|\/photo\/|\/v\/)(\d{15,20})/.exec(String(link || '')) || /^(\d{15,20})$/.exec(String(link || ''));
+  if (!m) { toast('That link is not a TikTok video'); return false; }
+  if (!state || !state.hydrated) { setTimeout(() => window.__favWatch(link), 400); return true; }
+  const id = m[1]; closeOverlays(); if (document.getElementById('feed').classList.contains('open')) closeFeed();
+  const have = state.items.find(i => i.id === id && i.category !== DELETED);
+  if (have) { openFeed([have], LINK_LABEL, 0); toast('Already in your library'); return true; }
+  openFeed([{ id, date: new Date().toISOString().replace('T', ' ').slice(0, 19), category: 'Not saved' }], LINK_LABEL, 0);
+  feedMode = 'preview'; paintPreviewBar(); return true;
+};
 // v4: tap a creator's name on a video to see everything saved from them
 function openCreator(id) {
   const m = metaStore[id];
@@ -2091,7 +2133,7 @@ function buildSlide(item, i) {
   el.querySelector('.share-btn').onpointerdown = (e) => e.stopPropagation();
   el.querySelector('.mute-btn').onpointerdown = (e) => e.stopPropagation();
   el.querySelector('.info-btn').onpointerdown = (e) => e.stopPropagation();
-  el.querySelector('.tag-btn2').onclick = (e) => { e.stopPropagation(); openCategorySheet(item); };
+  el.querySelector('.tag-btn2').onclick = (e) => { e.stopPropagation(); if (feedMode === 'preview' && !state.items.includes(item)) previewSaveSheet(item); else openCategorySheet(item); };      // v79: a video being watched from a link is not in the library yet
   el.querySelector('.share-btn').onclick = (e) => { e.stopPropagation(); shareVideo(item); };
   el.querySelector('.info-btn').onclick = (e) => { e.stopPropagation(); showInfo(item.id); };
   const authEl = el.querySelector('.slide-author');
@@ -3588,6 +3630,8 @@ async function importLinks(blob) {
 // v55: a stale or shrunken link list means the Mac's 6-hourly refresh stopped (Mac off or asleep) or its lookups fail
 // (TikTok changed its link service). Old redirect links keep working for about a month, so this warns early.
 function linksHealth() {
+  // v79: with whole copies on hand (the native app) TikTok's links are only the fallback for the few videos without one: no warning.
+  if (LOCAL.count() > 0) { clearNotice('links'); return; }
   const age = linksAge(); let listed = 0, best = 0; try { listed = Number(localStorage.getItem('links-listed')) || 0; best = Number(localStorage.getItem('links-best')) || 0; } catch (e) {}
   if (age > 72) showNotice('links', 'Video links were last refreshed ' + Math.round(age / 24) + ' days ago: the Mac that refreshes them every 6 hours may be off or asleep. Old links keep working for about a month, then videos fall back to the slower source.');
   else if (best >= 200 && listed < 0.5 * best) showNotice('links', 'The Mac refreshed only ' + listed + ' of the usual ' + best + ' video links: TikTok may have changed its link service. Older links keep working for about a month.');
