@@ -301,6 +301,7 @@
     color:#fff; background:rgba(0,0,0,.45); padding:5px 13px; border-radius:16px;
     pointer-events:none;
   }
+  #feed.previewing .slide-overlay { bottom:76px; }     /* v80: room for the Save / Close bar of a video opened from a link */
   .slide-overlay {
     position:absolute; left:0; right:74px; bottom:20px; transition:opacity .12s;
     padding:0 16px; z-index:6; pointer-events:none;
@@ -460,7 +461,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 79, APP_BUILT = 'Dec 6 4:25 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 80, APP_BUILT = 'Dec 6 4:53 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -1629,6 +1630,7 @@ document.getElementById('feedBack').onclick = () => { const wasShuffle = feedMod
 const LINK_LABEL = 'From a link';
 function paintPreviewBar() {
   let bar = document.getElementById('previewBar');
+  document.getElementById('feed').classList.toggle('previewing', feedMode === 'preview');      // v80: the caption sits above the bar
   if (feedMode !== 'preview') { if (bar) bar.remove(); return; }
   if (bar) return;
   bar = document.createElement('div'); bar.id = 'previewBar';
