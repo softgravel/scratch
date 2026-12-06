@@ -414,6 +414,7 @@
   </div>
   <div id="searchRow"><input id="searchInput" type="search" autocomplete="off" autocapitalize="off" placeholder="Search creator or description…"><button id="searchClear" aria-label="Clear">&times;</button></div>
   <div id="chipRow" class="chip-row"></div>
+  <div id="creatorRow" class="chip-row"></div>
   <div id="gridScroll"><div id="thumbGrid"></div><div id="gridEmpty">Nothing here yet.</div></div>
   <div id="datePanel"><div class="date-panel-inner" id="datePanelInner"></div></div>
   <div id="selBar"><div id="selCount"></div><button id="selAll">All</button><button id="selMove">Move to…</button><button id="selDelete">Delete</button><button id="selCancel">Cancel</button></div>
@@ -461,7 +462,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 80, APP_BUILT = 'Dec 6 4:53 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 81, APP_BUILT = 'Dec 6 5:39 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -1219,6 +1220,7 @@ function renderHome() {
   const nIg = Object.keys(X.ig || {}).length;                      // v55: Instagram links kept so far
   if (nIg) { const t = document.createElement('div'); t.className = 'cat-tile ig'; t.id = 'igTile';
     t.innerHTML = '<div class="name">Instagram</div><div class="count">' + nIg + ' kept  ·  no playback yet</div>'; t.onclick = igSheet; grid.appendChild(t); }
+  followTile(grid);                                                  // v81: new posts from creators you follow
   linksHealthSoon();
   const add = document.createElement('div');
   add.className = 'cat-tile add';
@@ -1427,6 +1429,7 @@ function openTag(tag) {
 }
 function openGrid(list, label, keepChips) {
   if (selMode) selEnd();
+  if (!(keepChips && label === gridLabel)) creatorCtx = null;      // v81: the creator buttons belong to a creator's page only
   setupChips(label, !!keepChips && label === gridLabel);
   gridBaseList = list;
   // reset any active search when (re)opening a grid
@@ -1443,6 +1446,7 @@ function openGrid(list, label, keepChips) {
   gridVL.update(true);
   startHarvest();   // resume filling search metadata while browsing the library
   gridTouchSoon();
+  paintCreatorRow();
 }
 
 // ---- Search over creator / description / category / date ----
@@ -1622,30 +1626,37 @@ function closeFeed() {
   if (feedMode === 'shuffle') saveSH(true);
   feedMode = 'list'; paintShuffleBar(); paintPreviewBar();
 }
-document.getElementById('feedBack').onclick = () => { const wasShuffle = feedMode === 'shuffle', wasLink = feedLabel === LINK_LABEL; closeFeed(); if (wasShuffle || wasLink || !gridLabel) renderHome(); else openGrid(gridList, gridLabel, true); };
+document.getElementById('feedBack').onclick = () => { const toHome = feedMode === 'shuffle' || feedLabel === LINK_LABEL || feedLabel === FRESH_LABEL || !gridLabel; closeFeed(); if (toHome) renderHome(); else openGrid(gridList, gridLabel, true); };
 /* ---- v79: watch a video from a link WITHOUT adding it (the native app hands one over: favorites-open://watch?url=…,
    from its Safari extension). The video plays in a one-video feed; a Save / Close bar sits above the feed's bar. Saving
    goes through the same import as everything else (own save: unfiled; sent by someone: Shared with me, then 'Who sent it?').
    Nothing is stored until Save. */
-const LINK_LABEL = 'From a link';
-function paintPreviewBar() {
+const LINK_LABEL = 'From a link', FRESH_LABEL = 'New from creators';
+let previewKind = 'link';                  // 'link': Save asks whose it is; 'creator': Save puts it in the library
+let creatorCtx = null;                     // the creator whose page the grid shows: { handle, name }
+function paintPreviewBar() {               // v81: redrawn at every video, for a list of several (a creator's latest posts)
   let bar = document.getElementById('previewBar');
   document.getElementById('feed').classList.toggle('previewing', feedMode === 'preview');      // v80: the caption sits above the bar
-  if (feedMode !== 'preview') { if (bar) bar.remove(); return; }
-  if (bar) return;
+  if (bar) bar.remove();
+  if (feedMode !== 'preview') return;
+  const it = feedList[curIndex]; if (!it) return;
+  const real = state.items.find(i => i.id === it.id && i.category !== DELETED);
   bar = document.createElement('div'); bar.id = 'previewBar';
   bar.style.cssText = 'position:absolute;left:0;right:0;bottom:calc(var(--feedbar) + 14px);z-index:9;display:flex;justify-content:center;gap:10px;pointer-events:none';
   const btn = (text, primary, fn) => { const b = document.createElement('button'); b.textContent = text; b.onclick = (e) => { e.stopPropagation(); fn(); };
     b.style.cssText = 'pointer-events:auto;border:0;border-radius:999px;padding:11px 22px;font:600 15px -apple-system,system-ui,sans-serif;' + (primary ? 'background:#fff;color:#000' : 'background:rgba(40,40,40,.85);color:#fff'); return b; };
-  bar.appendChild(btn('Save', true, () => { const it = feedList[curIndex]; if (it) previewSaveSheet(it); }));
+  bar.appendChild(real ? btn('Saved ✓', false, () => openCategorySheet(real))
+                       : btn('Save', true, () => { if (previewKind === 'creator') previewSave(it, false); else previewSaveSheet(it); }));
   bar.appendChild(btn('Close', false, () => document.getElementById('feedBack').onclick()));
   document.getElementById('feed').appendChild(bar);
 }
 function previewSave(item, shared) {
   return runImport({ from: '', ids: [item.id], shorts: [], ig: 0, igs: [], bad: 0, saved: !shared, info: {} }).then(r => {
     const real = state.items.find(i => i.id === item.id);
-    if (real && feedList[curIndex] === item) { feedList[curIndex] = real; const el = slotEls['0'], c = el && el.querySelector('.slide-cat'); if (c) c.textContent = catLine(real); }
-    if (feedMode === 'preview' && real) { feedMode = 'list'; paintPreviewBar(); }
+    const k = feedList.indexOf(item);
+    if (real && k >= 0) { feedList[k] = real; if (k === curIndex) { const el = slotEls['0'], c = el && el.querySelector('.slide-cat'); if (c) c.textContent = catLine(real); } }
+    if (feedMode === 'preview' && real && feedList.length === 1) feedMode = 'list';      // a single video from a link: an ordinary video from here on
+    paintPreviewBar();
     toast(r.added ? (shared ? 'Saved to “Shared with me”' : 'Saved to your library') : r.deletedForGood ? 'You deleted this one for good earlier' : 'Already in your library');
     if (r.added && shared) setTimeout(() => senderModal(item.id, true), 60);
     return r;
@@ -1663,9 +1674,114 @@ window.__favWatch = (link) => {
   const id = m[1]; closeOverlays(); if (document.getElementById('feed').classList.contains('open')) closeFeed();
   const have = state.items.find(i => i.id === id && i.category !== DELETED);
   if (have) { openFeed([have], LINK_LABEL, 0); toast('Already in your library'); return true; }
-  openFeed([{ id, date: new Date().toISOString().replace('T', ' ').slice(0, 19), category: 'Not saved' }], LINK_LABEL, 0);
-  feedMode = 'preview'; paintPreviewBar(); return true;
+  openPreviewFeed([{ id, date: new Date().toISOString().replace('T', ' ').slice(0, 19), category: 'Not saved' }], LINK_LABEL, 'link'); return true;
 };
+function openPreviewFeed(list, label, kind) {
+  closeOverlays(); if (document.getElementById('feed').classList.contains('open')) closeFeed();
+  openFeed(list, label, 0); previewKind = kind; feedMode = 'preview'; paintPreviewBar();
+  if (feedList[0]) FOLLOW.saw(feedList[0].id);
+}
+
+/* ---- v81: creators' latest posts, and following creators (Ian, Dec 2 and Dec 6 2026). Inside the native app only: the
+   app asks TikTok's own public creator embed for a creator's ten latest posts (one plain request, when a creator's page
+   asks or a followed creator is due). NOTHING is added by any of this: every video is watched with Save / Close.
+   The follow list lives in its own key ('fav-follow'); the saved state's format is untouched. */
+const idTime = (id) => { try { return Number(BigInt(id) >> 32n) * 1000; } catch (e) { return 0; } };
+const idNewer = (a, b) => (a.length !== b.length ? b.length - a.length : (a < b ? 1 : a > b ? -1 : 0));      // newest first
+const previewItem = (id) => state.items.find(i => i.id === id && i.category !== DELETED) || { id, date: new Date(idTime(id) || Date.now()).toISOString().replace('T', ' ').slice(0, 19), category: 'Not saved' };
+const CREATOR = {
+  cache: new Map(),
+  can() { return !!(window.__FAVSHELL__ && window.__FAVSHELL__.creator && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.favshell); },
+  async recent(handle, force) {
+    const h = String(handle || '').toLowerCase(), c = this.cache.get(h);
+    if (c && !force && Date.now() - c.at < 10 * 60e3) return c.res;
+    let res; try { res = await window.webkit.messageHandlers.favshell.postMessage({ op: 'creator', handle: h }); } catch (e) { res = { ok: false, why: String((e && e.message) || e) }; }
+    if (!res || typeof res !== 'object') res = { ok: false, why: 'no answer' };
+    if (res.ok) { res.videos = (res.videos || []).filter(v => v && /^\d{15,20}$/.test(v.id)); this.cache.set(h, { at: Date.now(), res }); }
+    return res;
+  }
+};
+const FOLLOW = {
+  d: null, busy: false,
+  load() { if (this.d) return this.d; let d = null; try { d = JSON.parse(localStorage.getItem('fav-follow') || 'null'); } catch (e) {}
+    this.d = (d && d.v === 1 && d.who && typeof d.who === 'object') ? d : { v: 1, who: {} }; return this.d; },
+  save() { try { localStorage.setItem('fav-follow', JSON.stringify(this.d)); } catch (e) {} },
+  has(h) { return !!this.load().who[String(h || '').toLowerCase()]; },
+  names() { return Object.keys(this.load().who); },
+  add(h, name) { h = String(h || '').toLowerCase(); if (!h) return; this.load().who[h] = { name: name || '', since: Date.now(), checked: 0, seen: {}, fresh: [] }; this.save(); },
+  drop(h) { delete this.load().who[String(h || '').toLowerCase()]; this.save(); },
+  fresh() { const out = [], who = this.load().who; for (const h of Object.keys(who)) (who[h].fresh || []).forEach(f => out.push({ id: f.id, desc: f.desc || '', handle: h, name: who[h].name || '' }));
+    return out.sort((a, b) => idNewer(a.id, b.id)); },
+  saw(id) { const who = this.load().who; let hit = false;                 // watched (saved or not): no longer new
+    for (const h of Object.keys(who)) { const w = who[h], k = (w.fresh || []).findIndex(f => f.id === id); if (k < 0) continue;
+      w.fresh.splice(k, 1); w.seen[id] = 1; const ks = Object.keys(w.seen); if (ks.length > 300) ks.sort(idNewer).slice(300).forEach(x => delete w.seen[x]); hit = true; }
+    if (hit) this.save(); return hit; },
+  // New posts = posted after the follow began, not watched here, not in the library. At most every 6 h per creator.
+  async check(force) {
+    if (!CREATOR.can() || this.busy || !state || !state.hydrated) return 0;
+    this.busy = true; let found = 0;
+    try { const who = this.load().who;
+      for (const h of Object.keys(who)) { const w = who[h]; if (!w) continue;
+        if (!force && Date.now() - (w.checked || 0) < 6 * 3600e3) continue;
+        const res = await CREATOR.recent(h, true);
+        if (!who[h]) continue;                                           // unfollowed meanwhile
+        if (!res.ok) { w.failed = (w.failed || 0) + 1; this.save(); continue; }
+        w.failed = 0; w.checked = Date.now(); if (res.name) w.name = res.name; w.fresh = w.fresh || []; w.seen = w.seen || {};
+        const lib = new Set(state.items.map(i => i.id)), have = new Set(w.fresh.map(f => f.id));
+        for (const v of res.videos) { if (idTime(v.id) <= w.since || w.seen[v.id] || lib.has(v.id) || have.has(v.id)) continue; w.fresh.push({ id: v.id, desc: v.desc || '' }); found++; }
+        w.fresh = w.fresh.filter(f => !lib.has(f.id)); this.save(); }
+    } finally { this.busy = false; }
+    if (found && !document.getElementById('feed').classList.contains('open') && !document.getElementById('gridView').classList.contains('open')) renderHome();
+    return found;
+  }
+};
+function paintCreatorRow() {
+  const row = document.getElementById('creatorRow'); if (!row) return; row.innerHTML = '';
+  const c = creatorCtx; if (!c || !c.handle || !CREATOR.can()) { row.style.display = 'none'; return; }
+  row.style.display = 'flex';
+  const mk = (text, on, fn) => { const b = document.createElement('button'); b.className = 'chip' + (on ? ' on' : ''); b.textContent = text; b.onclick = fn; row.appendChild(b); return b; };
+  mk('▶ Latest posts', false, () => openLatest(c.handle));
+  const on = FOLLOW.has(c.handle);
+  mk(on ? 'Following ✓' : 'Follow', on, () => {
+    if (FOLLOW.has(c.handle)) { FOLLOW.drop(c.handle); toast('No longer following @' + c.handle); }
+    else { FOLLOW.add(c.handle, c.name); toast('Following @' + c.handle + ': new posts will show on Home'); }
+    paintCreatorRow(); });
+}
+function openCreatorByHandle(h, name) {
+  h = String(h || '').toLowerCase(); if (!h) return;
+  const list = liveItems().filter(i => { const x = metaStore[i.id]; return !!x && (x.handle || '').toLowerCase() === h; });
+  closeOverlays(); if (document.getElementById('feed').classList.contains('open')) closeFeed();
+  gridStack = []; openGrid(list, '@' + h); creatorCtx = { handle: h, name: name || '' }; paintCreatorRow();
+}
+async function openLatest(handle) {
+  toast('Getting @' + handle + '’s latest posts…');
+  const res = await CREATOR.recent(handle);
+  if (!res.ok) { infoModal('Latest posts', 'TikTok did not give @' + handle + '’s posts just now (' + (res.why || 'no answer') + '). Try again in a moment.'); return false; }
+  if (!res.videos.length) { infoModal('Latest posts', res.private ? '@' + handle + '’s account is private.' : 'No public posts found for @' + handle + '.'); return false; }
+  const vids = res.videos.slice().sort((a, b) => idNewer(a.id, b.id));
+  vids.forEach(v => { const m = metaStore[v.id]; if (!m || !m.handle) metaSet(v.id, { author: res.name || '', handle: res.handle || handle, desc: v.desc || '' }); });
+  openPreviewFeed(vids.map(v => previewItem(v.id)), '@' + handle + ' · latest', 'creator'); return true;
+}
+function openFresh() {
+  const fr = FOLLOW.fresh(); if (!fr.length) { followSheet(); return; }
+  fr.forEach(f => { const m = metaStore[f.id]; if (!m || !m.handle) metaSet(f.id, { author: f.name, handle: f.handle, desc: f.desc }); });
+  openPreviewFeed(fr.map(f => previewItem(f.id)), FRESH_LABEL, 'creator');
+}
+function followSheet() {
+  const who = FOLLOW.load().who;
+  actionSheet({ title: 'Creators you follow', rows: [
+    ...Object.keys(who).sort().map(h => ({ label: '@' + h + ((who[h].fresh || []).length ? '  ·  ' + who[h].fresh.length + ' new' : ''), onClick: () => openCreatorByHandle(h, who[h].name) })),
+    { label: 'Check for new posts now', onClick: async () => { toast('Checking…'); const n = await FOLLOW.check(true); toast(n ? n + ' new' : 'Nothing new'); renderHome(); } } ] });
+}
+function followTile(grid) {
+  const hs = FOLLOW.names(); if (!hs.length || !CREATOR.can()) return;
+  const n = FOLLOW.fresh().length, t = document.createElement('div'); t.className = 'cat-tile'; t.id = 'followTile';
+  t.innerHTML = '<button class="cat-manage">&#8942;</button><div class="name">' + esc(FRESH_LABEL) + '</div><div class="count">' + (n ? n + ' new' : 'nothing new') + '  ·  following ' + hs.length + '</div>';
+  t.onclick = openFresh; t.querySelector('.cat-manage').onclick = (e) => { e.stopPropagation(); followSheet(); };
+  grid.insertBefore(t, grid.firstChild);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !window.__hush) setTimeout(() => FOLLOW.check(), 5000); });
+setTimeout(() => { if (!window.__hush) FOLLOW.check(); }, 9000);
 // v4: tap a creator's name on a video to see everything saved from them
 function openCreator(id) {
   const m = metaStore[id];
@@ -1677,6 +1793,7 @@ function openCreator(id) {
   gridStack.push(back);
   openGrid(list, m.handle ? '@' + m.handle : name);
   gridScroll.scrollTop = 0; gridVL.update(true);
+  creatorCtx = { handle: (m.handle || '').toLowerCase(), name }; paintCreatorRow();
 }
 
 function indexForOffset(off) { return curIndex + off; }
@@ -1756,6 +1873,7 @@ function promoteCurrent() {
   const el = slotEls['0']; if (!el) return;
   const it = feedList[curIndex];
   if (it) { const c = el.querySelector('.slide-cat'); if (c) c.textContent = catLine(it); }
+  if (feedMode === 'preview') { paintPreviewBar(); if (it) FOLLOW.saw(it.id); }      // v81
   fillOverlay(el, el.dataset.id);   // refresh creator/description from cache on activate
   el._becameCurrentAt = Date.now(); el._diag = []; el._wantPlay = true; el._resumes = 0;
   if (el._vid && el._vidId === el.dataset.id) {
@@ -2135,7 +2253,8 @@ function buildSlide(item, i) {
   el.querySelector('.share-btn').onpointerdown = (e) => e.stopPropagation();
   el.querySelector('.mute-btn').onpointerdown = (e) => e.stopPropagation();
   el.querySelector('.info-btn').onpointerdown = (e) => e.stopPropagation();
-  el.querySelector('.tag-btn2').onclick = (e) => { e.stopPropagation(); if (feedMode === 'preview' && !state.items.includes(item)) previewSaveSheet(item); else openCategorySheet(item); };      // v79: a video being watched from a link is not in the library yet
+  el.querySelector('.tag-btn2').onclick = (e) => { e.stopPropagation(); const real = state.items.find(i => i.id === item.id && i.category !== DELETED);      // v81: the library's own item, also right after a save
+    if (!real && feedMode === 'preview') { if (previewKind === 'creator') previewSave(item, false); else previewSaveSheet(item); } else openCategorySheet(real || item); };
   el.querySelector('.share-btn').onclick = (e) => { e.stopPropagation(); shareVideo(item); };
   el.querySelector('.info-btn').onclick = (e) => { e.stopPropagation(); showInfo(item.id); };
   const authEl = el.querySelector('.slide-author');
