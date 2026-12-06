@@ -455,7 +455,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 72, APP_BUILT = 'Dec 5 3:08 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 73, APP_BUILT = 'Dec 5 5:53 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -798,9 +798,13 @@ function coverExpiry(u) {
 }
 // v71/v72: whole copies of videos, inside the native app only (on the phone, or passed through from the archive at home).
 // v72: a video with a copy plays from it even when TikTok has no link for it any more or has deleted it.
+// v73: photo posts too: their pictures and sound (photoBase + id + '/01.jpg' ..., '/sound.mp3'); photos = { id: [pictures, 1 if it has sound] }.
 const LOCAL = (() => { const S = window.__FAVSHELL__ || {}; const base = typeof S.videoBase === 'string' ? S.videoBase : ''; const have = new Set(Array.isArray(S.videos) ? S.videos.map(String) : []);
-  return { has: (id) => !!base && have.has(String(id)), url: (id) => (base && have.has(String(id))) ? base + String(id) + '.mp4' : '', count: () => base ? have.size : 0,
-    add(ids) { (ids || []).forEach(i => have.add(String(i))); return have.size; }, drop(ids) { (ids || []).forEach(i => have.delete(String(i))); return have.size; } }; })();
+  const pbase = typeof S.photoBase === 'string' ? S.photoBase : ''; const pho = new Map(); const two = (n) => String(n).padStart(2, '0');
+  const addPhotos = (o) => { if (o && typeof o === 'object') Object.keys(o).forEach(k => { const e = o[k]; if (Array.isArray(e) && e[0] > 0 && e[0] <= 99) pho.set(String(k), [Math.floor(e[0]), e[1] ? 1 : 0]); }); return pho.size; }; addPhotos(S.photos);
+  return { has: (id) => (!!base && have.has(String(id))) || (!!pbase && pho.has(String(id))), url: (id) => (base && have.has(String(id))) ? base + String(id) + '.mp4' : '', count: () => (base ? have.size : 0) + (pbase ? pho.size : 0),
+    photo(id) { const e = pbase ? pho.get(String(id)) : null; if (!e) return null; const b = pbase + String(id) + '/'; return { images: Array.from({ length: e[0] }, (_, k) => b + two(k + 1) + '.jpg'), sound: e[1] ? b + 'sound.mp3' : '' }; },
+    add(ids) { (ids || []).forEach(i => have.add(String(i))); return have.size; }, addPhotos, drop(ids) { (ids || []).forEach(i => { have.delete(String(i)); pho.delete(String(i)); }); return have.size; } }; })();
 function isGone(id) { if (LOCAL.has(id)) return false; const e = thumbCache[id]; return !!(e && e.gone && Date.now() - e.t < GONE_TTL); }
 
 /* ---- persistent caches (victor): IndexedDB instead of localStorage ----
@@ -2320,6 +2324,7 @@ function rvFresh(r){ return !!r && Date.now() < (r.exp ? r.exp - 900000 : r.ts +
 // tried for up to 30 days; if it is dead the video's error handler drops the entry and the resolver takes over.
 const _deadLink = new Set(), _ttDead = new Set();   // v32: links that failed, and videos whose TikTok links all failed, this session only (nothing is deleted)
 function cacheGet(id){
+  { const lp = LOCAL.photo(id); if (lp) return { play: (lp.sound && !_deadLink.has(lp.sound)) ? lp.sound : '', images: lp.images, ts: Date.now(), src: 'lo' }; }     // v73: a photo post with a whole copy: its pictures and sound never expire
   const r=_rvMem.get(String(id)); if (r && r.src === 'tt' && _ttDead.has(String(id))) return null;
   if (rvFresh(r)) return r;
   if (r && r.redir && Date.now() - r.ts < 30 * 86400e3) return { play: r.redir, ts: r.ts, poster: r.poster, src: 'tt', viaRedir: true };
@@ -2700,7 +2705,7 @@ const STARTS = (() => {
 function pickLink(id, r, tried) {
   if (!r || !r.play) return null;
   { const lu = LOCAL.url(id); if (lu && !_deadLink.has(lu) && (r.src === 'lo' || !(tried && tried.lo))) return { url: lu, kind: 'lo' }; }     // v71; v72: a copy with no link behind it is offered again
-  if (r.src === 'lo') return null;     // v72: the copy failed and there is no link: the caller asks the usual source
+  if (r.src === 'lo') return (r.images && !_deadLink.has(r.play) && !(tried && tried.lo)) ? { url: r.play, kind: 'lo' } : null;     // v73: a photo post's own sound. v72: the copy failed and there is no link: the caller asks the usual source
   if (r.src !== 'tt') return { url: r.play, kind: 'tw' };
   if (!(tried && tried.st)) { const su = STARTS.url(id); if (su) return { url: su, kind: 'st' }; }     // v47
   const c = [];
