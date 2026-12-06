@@ -460,7 +460,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 76, APP_BUILT = 'Dec 6 2:26 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 77, APP_BUILT = 'Dec 6 2:59 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -2589,7 +2589,9 @@ const DIAG = (() => {
       g.done = 1; const ms = performance.now() - g.t0, open = g.why === 'open', o = get()[open ? 'open' : 'sw'], rdy = g.ready >= 3 || g.moving; o.n++; push(o.ms, ms, 60); if (!open && rdy) o.ready++;
       note(el.dataset.id, (open ? 'opened' : 'swiped to') + (open ? '' : g.moving ? ' (moving at the lift)' : rdy ? ' (loaded, started at the lift)' : g.ready < 0 ? ' (had no link yet)' : ' (not loaded yet)'), ms, v._dk || ''); };     // v38/v40: says which
     onFrame(v, f); }
-  function left(el) { const g = el && el._dg; if (!g || g.done) return; g.done = 1; get().sw.left++; note(el.dataset.id, 'left before it started', performance.now() - g.t0, (el._vid && el._vid._dk) || ''); }
+  function left(el) { const g = el && el._dg; if (!g || g.done) return; g.done = 1;
+    if (el.classList.contains('unavailable-slide')) { note(el.dataset.id, 'left a video that is gone at TikTok (no copy)', performance.now() - g.t0, ''); return; }      // v77: not a video that failed to start
+    get().sw.left++; note(el.dataset.id, 'left before it started', performance.now() - g.t0, (el._vid && el._vid._dk) || ''); }
   function stalled(el, v) { const g = el._dg; if (slotEls['0'] !== el || !g || !g.done || el._scrubbing || holding || v.seeking || v.currentTime < 0.3) return; get().stall++; note(el.dataset.id, 'buffering at ' + v.currentTime.toFixed(1) + ' s', null, v._dk || ''); }
   function touched(ms, ok) { const t = get().touch; t.n++; if (ok) push(t.ms, ms, 60); else t.fail++; dirty = true; }
   const line = (label, a) => a && a.length ? label + ': median ' + q(a, 0.5) + ' ms, 9 in 10 within ' + q(a, 0.9) + ' ms, slowest ' + Math.max.apply(null, a) + ' ms (' + a.length + ' timed)' : label + ': none yet';
@@ -3496,8 +3498,9 @@ function actionSheet({ title, rows }) {
    Layout: 'FAVPACK1' + uint32 (little-endian) length of the index + index JSON + cover bytes.
    Index: { v, made, items: [[id, creator, handle, caption, seconds, offset, length, gone], ...] }.
    ============================================================ */
-function pickFile(cb) {
+function pickFile(cb, accept) {
   const inp = document.getElementById('filePick');
+  if (accept) inp.setAttribute('accept', accept); else inp.removeAttribute('accept');      // v77: a JSON-only choice opens Files at once (no photo menu)
   inp.value = ''; inp.onchange = () => { const f = inp.files && inp.files[0]; if (f) cb(f); };
   inp.click();
 }
@@ -3802,7 +3805,7 @@ document.getElementById('libBtn').onclick = () => {
     { label: 'Import a list of links (file)', onClick: () => pickFile(f => f.text().then(importList).catch(() => toast('Could not read that file'))) },
     { label: 'Paste links', onClick: () => inputModal({ title: 'Paste links', placeholder: 'One or many TikTok links', confirmLabel: 'Import', onSubmit: (v) => { setTimeout(() => importList(v), 60); } }) },
     { label: 'Save a backup of my categories', onClick: exportBackup },
-    { label: 'Restore categories from a backup', onClick: () => pickFile(importBackup) },
+    { label: 'Restore categories from a backup', onClick: () => pickFile(importBackup, '.json,application/json') },
     { label: 'Look ahead: ' + (STARTS.mode() === 'full' ? '10 videos (more data)' : 'next few videos (saves data)') + (STARTS.ok() ? ' · ' + STARTS.count() + ' ready' : ''),
       onClick: () => { STARTS.setMode(STARTS.mode() === 'full' ? 'few' : 'full'); toast(STARTS.mode() === 'full' ? 'Looking 10 videos ahead (more data)' : 'Looking a few videos ahead (saves data)'); } },   // v47
     (() => { const fi = STARTS.fill.info(); return { label: 'Start of every video on this phone: ' + (fi.wanted ? 'on' : 'off') + ' · ' + fi.have + ' of ' + fi.of + ' stored' + (fi.running ? ' (filling)' : ''), onClick: () => setTimeout(startsAllSheet, 60) }; })(),   // v64
