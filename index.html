@@ -462,7 +462,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 81, APP_BUILT = 'Dec 6 5:39 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 82, APP_BUILT = 'Dec 6 6:14 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -1612,12 +1612,13 @@ function openFeed(list, label, startIndex) {
   // Opening the feed is a deliberate tap on a specific video, so load it
   // promptly — only a short settle, unlike the longer dwell used for swipes.
   scheduleCurrentPlayer(0);   // v4: no built-in wait before the tapped video starts loading
+  FFAUX.soon(slotEls['0']);
 }
 
 function closeFeed() {
   if (dwellTimer) { clearTimeout(dwellTimer); dwellTimer = null; }
   clearResolveQueue();   // stop resolver work so it doesn't compete with the library's thumbnail loading
-  DIAG.left(slotEls['0']); TOUCH.stop(); dropWarm(); _travel = 1;
+  DIAG.left(slotEls['0']); TOUCH.stop(); dropWarm(); _travel = 1; FFAUX.drop();
   ['-1','0','1'].forEach(k => { if (slotEls[k]) destroyPlayer(slotEls[k]); });
   track.innerHTML = '';
   slotEls = { '-1': null, '0': null, '1': null };
@@ -1874,6 +1875,7 @@ function promoteCurrent() {
   const it = feedList[curIndex];
   if (it) { const c = el.querySelector('.slide-cat'); if (c) c.textContent = catLine(it); }
   if (feedMode === 'preview') { paintPreviewBar(); if (it) FOLLOW.saw(it.id); }      // v81
+  FFAUX.soon(el);                                                          // v82: the 2x sound player for this video, once it has settled
   fillOverlay(el, el.dataset.id);   // refresh creator/description from cache on activate
   el._becameCurrentAt = Date.now(); el._diag = []; el._wantPlay = true; el._resumes = 0;
   if (el._vid && el._vidId === el.dataset.id) {
@@ -2173,6 +2175,49 @@ function toggleCurrent() {
 // muted video skips pitch correction (inaudible, and smooth). Tried and rejected (WebKit, sound
 // on): muting across the speed change (no gain), and switching pitch correction on once 2x is
 // moving (often freezes the picture worse).
+/* v82 (Ian, Dec 6 2026: '2x speed still doesn't start smoothly from the current play point in video'). Measured on the
+   iPhone that morning (native app, copies on the phone, sound path on, every frame recorded, 4 videos x 2 holds per way):
+   as shipped (pitch correction switched with the speed) the picture stepped BACK at the start of 5 of 8 holds (0.08-2.7 s)
+   and at the end of 5 of 8 (up to 3.9 s), and a 2 s hold moved the video anything from 1.2 to 5.3 s instead of 4;
+   pitch correction always on: the same. Without pitch correction: 0 steps back in 8 holds, exactly 4.0 s every time, but
+   the sound is an octave up. So, for a video held as a whole copy: the picture runs at 2x WITHOUT pitch correction and is
+   silenced for the hold, and the sound comes from a second, unseen player of the same copy that is started AT 2x with
+   pitch correction (it never changes speed while playing, which is what makes the phone jump). Measured: that sound runs
+   51-77 ms after the hold starts when the second player was prepared, then stays a constant 56-90 ms behind (no drift),
+   hence the head start below; unprepared it took up to 1 s and could sit seconds away, hence the watch that re-aligns it.
+   Anything else (no copy on the phone, sound off, TikTok's player) keeps the old way. window.__ffNoAux = true: old way. */
+const FFAUX = {
+  a: null, id: '', on: false, v: null, prevMuted: false, tick: null, prepT: null, lastSync: 0, syncs: 0, HEAD: 0.075, head: 0.075,
+  ok(el) { const v = el && el._vid; return !!(v && !el._official && !window.__ffNoAux && LOCAL.url(el.dataset.id) && !desiredMuted && audioUnlocked && v.currentSrc && !v.muted); },
+  node() { if (!this.a) { const a = document.createElement('audio'); a.preload = 'auto'; a.defaultPlaybackRate = 2; this.a = a; } return this.a; },
+  prepare(el) { if (this.on || !this.ok(el)) return false; const a = this.node(); if (this.id === el.dataset.id) return true;
+    this.id = el.dataset.id; try { a.src = el._vid.currentSrc; a.preservesPitch = true; a.webkitPreservesPitch = true; a.playbackRate = 2; a.load(); } catch (e) {} return true; },
+  soon(el, again) { clearTimeout(this.prepT); this.prepT = setTimeout(() => { if (slotEls['0'] !== el || holding) return;      // once the video has settled: nothing extra during swipes
+      if ((animating || dragging || !this.prepare(el)) && !again) this.soon(el, true); }, again ? 1600 : 900); },
+  sync() { const a = this.a, v = this.v; if (!a || !v) return; try { a.currentTime = Math.max(0, Math.min(v.currentTime + this.head, (v.duration || 1e9) - 0.05)); } catch (e) {} this.syncs++; this.lastSync = performance.now(); },
+  start(el) {
+    if (!this.prepare(el)) return false;
+    const v = el._vid, a = this.a; this.on = true; this.v = v; this.prevMuted = v.muted; this.syncs = 0; this.head = this.HEAD;
+    try { v.preservesPitch = false; v.webkitPreservesPitch = false; v.playbackRate = 2; } catch (e) {}
+    v.muted = true;
+    try { a.muted = false; a.playbackRate = 2; } catch (e) {}
+    this.sync(); { const p = a.play(); if (p) p.catch(() => {}); }
+    clearInterval(this.tick);
+    // The watch: if the sound sits more than 0.16 s from the picture (a player that was not prepared, or the video
+    // looped), it is put back, with the head start corrected by what was just seen; at most 5 times in one hold.
+    this.tick = setInterval(() => { if (!this.on || this.v !== v) return; if (performance.now() - this.lastSync < 450) return;
+      if (a.paused && !v.paused) { const p = a.play(); if (p) p.catch(() => {}); return; }
+      if (a.seeking || a.readyState < 3 || this.syncs >= 6) return;
+      const off = a.currentTime - v.currentTime;
+      if (Math.abs(off) > 0.16) { if (Math.abs(off) < 1) this.head = Math.max(0, Math.min(0.8, this.head - 0.7 * off)); this.sync(); } }, 150);
+    return true;
+  },
+  stop() { if (!this.on) return false; this.on = false; clearInterval(this.tick); const v = this.v, a = this.a; this.v = null;
+    try { a.pause(); } catch (e) {}
+    if (v) { try { v.preservesPitch = false; v.webkitPreservesPitch = false; v.playbackRate = 1; } catch (e) {} v.muted = this.prevMuted; }
+    return true; },
+  drop() { this.stop(); clearTimeout(this.prepT); if (this.a && this.id) { try { this.a.pause(); this.a.removeAttribute('src'); this.a.load(); } catch (e) {} } this.id = ''; }
+};
 let _ffCheck = null;
 function ffNudge(v) { try { v.currentTime = v.currentTime + 0.02; const p = v.play(); if (p) p.catch(()=>{}); } catch (e) {} }
 function startFF() {
@@ -2180,6 +2225,7 @@ function startFF() {
   const v = el._vid; holding = true;
   el.querySelector('.slide-media').classList.add('ffwd');
   if (v.paused && el.dataset.userPaused !== 'true') { const p = v.play(); if (p) p.catch(()=>{}); }
+  if (FFAUX.start(el)) { clearTimeout(_ffCheck); return; }                 // v82: a whole copy with the sound on
   const pitch = !(desiredMuted || !audioUnlocked);          // sound wanted: normal pitch (v25); v22 may still have it muted for a moment
   try { v.preservesPitch = pitch; v.webkitPreservesPitch = pitch; } catch (e) {}
   const t0 = v.currentTime;
@@ -2194,6 +2240,7 @@ function startFF() {
 }
 function stopFF() {
   holding = false; clearTimeout(_ffCheck);
+  FFAUX.stop();                                                             // v82: the picture's own sound back, the second player stopped
   if (ffTimer) { clearInterval(ffTimer); ffTimer = null; }
   const el = slotEls['0']; if (!el) return;
   el.querySelector('.slide-media').classList.remove('ffwd');
@@ -3457,6 +3504,7 @@ function ensurePlaying(el){
 // gesture) so unmuting sticks on iOS.
 function applySound(el){
   if(!el || !el._vid) return;
+  if (FFAUX.on && FFAUX.v === el._vid) { FFAUX.prevMuted = desiredMuted; if (desiredMuted) stopFF(); return; }      // v82: during a 2x hold the picture stays silenced
   el._vid.muted=desiredMuted; el._muted=el._vid.muted;
   if(!desiredMuted){ const p=el._vid.play(); if(p)p.catch(()=>{}); }
 }
