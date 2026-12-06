@@ -455,7 +455,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 74, APP_BUILT = 'Dec 5 6:06 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 75, APP_BUILT = 'Dec 5 9:25 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -3782,6 +3782,7 @@ document.getElementById('libBtn').onclick = () => {
       onClick: () => { STARTS.setMode(STARTS.mode() === 'full' ? 'few' : 'full'); toast(STARTS.mode() === 'full' ? 'Looking 10 videos ahead (more data)' : 'Looking a few videos ahead (saves data)'); } },   // v47
     (() => { const fi = STARTS.fill.info(); return { label: 'Start of every video on this phone: ' + (fi.wanted ? 'on' : 'off') + ' · ' + fi.have + ' of ' + fi.of + ' stored' + (fi.running ? ' (filling)' : ''), onClick: () => setTimeout(startsAllSheet, 60) }; })(),   // v64
     { label: 'Keep playing when the app is closed: ' + (bgPlay ? 'on' : 'off'), onClick: () => { setBgPlay(!bgPlay); toast(bgPlay ? 'Videos keep playing when the app is closed' : 'Videos stop when the app is closed'); } },   // v44
+    ...(window.__FAVSHELL__ && parseFloat(window.__FAVSHELL__.version) >= 0.7 ? [{ label: 'Copies of videos on this phone', onClick: () => { try { window.webkit.messageHandlers.favshell.postMessage({ op: 'manage' }); } catch (e) { toast('Not available here'); } } }] : []),   // v75: the native app's own sheet (how much to keep, or remove the copies)
     { label: 'App status', onClick: appStatus },
     { label: 'Phone test (silent, about 1 minute; results go to the Mac)', onClick: () => PHONETEST.ask() },     // v56
     { label: 'Lend the phone to Claude (tests and updates by itself; touch to take it back)', onClick: () => LAB.ask() },     // v57
