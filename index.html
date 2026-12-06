@@ -455,7 +455,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 73, APP_BUILT = 'Dec 5 5:53 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 74, APP_BUILT = 'Dec 5 6:06 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -798,12 +798,13 @@ function coverExpiry(u) {
 }
 // v71/v72: whole copies of videos, inside the native app only (on the phone, or passed through from the archive at home).
 // v72: a video with a copy plays from it even when TikTok has no link for it any more or has deleted it.
-// v73: photo posts too: their pictures and sound (photoBase + id + '/01.jpg' ..., '/sound.mp3'); photos = { id: [pictures, 1 if it has sound] }.
+// v73: photo posts too: their pictures and sound (photoBase + id + '/01.jpg' ...); photos = { id: [pictures, sound] }.
+// v74: sound 2 = '/sound.m4a' (TikTok's sound for a photo post is MP4 audio; under the name .mp3 the player misreads it), 1 = '/sound.mp3', 0 = none.
 const LOCAL = (() => { const S = window.__FAVSHELL__ || {}; const base = typeof S.videoBase === 'string' ? S.videoBase : ''; const have = new Set(Array.isArray(S.videos) ? S.videos.map(String) : []);
   const pbase = typeof S.photoBase === 'string' ? S.photoBase : ''; const pho = new Map(); const two = (n) => String(n).padStart(2, '0');
-  const addPhotos = (o) => { if (o && typeof o === 'object') Object.keys(o).forEach(k => { const e = o[k]; if (Array.isArray(e) && e[0] > 0 && e[0] <= 99) pho.set(String(k), [Math.floor(e[0]), e[1] ? 1 : 0]); }); return pho.size; }; addPhotos(S.photos);
+  const addPhotos = (o) => { if (o && typeof o === 'object') Object.keys(o).forEach(k => { const e = o[k]; if (Array.isArray(e) && e[0] > 0 && e[0] <= 99) pho.set(String(k), [Math.floor(e[0]), e[1] === 2 ? 2 : e[1] ? 1 : 0]); }); return pho.size; }; addPhotos(S.photos);
   return { has: (id) => (!!base && have.has(String(id))) || (!!pbase && pho.has(String(id))), url: (id) => (base && have.has(String(id))) ? base + String(id) + '.mp4' : '', count: () => (base ? have.size : 0) + (pbase ? pho.size : 0),
-    photo(id) { const e = pbase ? pho.get(String(id)) : null; if (!e) return null; const b = pbase + String(id) + '/'; return { images: Array.from({ length: e[0] }, (_, k) => b + two(k + 1) + '.jpg'), sound: e[1] ? b + 'sound.mp3' : '' }; },
+    photo(id) { const e = pbase ? pho.get(String(id)) : null; if (!e) return null; const b = pbase + String(id) + '/'; return { images: Array.from({ length: e[0] }, (_, k) => b + two(k + 1) + '.jpg'), sound: e[1] === 2 ? b + 'sound.m4a' : e[1] ? b + 'sound.mp3' : '' }; },
     add(ids) { (ids || []).forEach(i => have.add(String(i))); return have.size; }, addPhotos, drop(ids) { (ids || []).forEach(i => { have.delete(String(i)); pho.delete(String(i)); }); return have.size; } }; })();
 function isGone(id) { if (LOCAL.has(id)) return false; const e = thumbCache[id]; return !!(e && e.gone && Date.now() - e.t < GONE_TTL); }
 
