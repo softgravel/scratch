@@ -463,7 +463,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 86, APP_BUILT = 'Dec 6 7:57 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 87, APP_BUILT = 'Dec 6 4:56 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -829,10 +829,11 @@ function coverExpiry(u) {
 // v72: a video with a copy plays from it even when TikTok has no link for it any more or has deleted it.
 // v73: photo posts too: their pictures and sound (photoBase + id + '/01.jpg' ...); photos = { id: [pictures, sound] }.
 // v74: sound 2 = '/sound.m4a' (TikTok's sound for a photo post is MP4 audio; under the name .mp3 the player misreads it), 1 = '/sound.mp3', 0 = none.
-const LOCAL = (() => { const S = window.__FAVSHELL__ || {}; const base = typeof S.videoBase === 'string' ? S.videoBase : ''; const have = new Set(Array.isArray(S.videos) ? S.videos.map(String) : []);
+const LOCAL = (() => { let gen = 0;      // v87: after the app's server was revived the addresses get a new ending (the browser remembers an address that just failed and fails it again without asking)
+  const S = window.__FAVSHELL__ || {}; const base = typeof S.videoBase === 'string' ? S.videoBase : ''; const have = new Set(Array.isArray(S.videos) ? S.videos.map(String) : []);
   const pbase = typeof S.photoBase === 'string' ? S.photoBase : ''; const pho = new Map(); const two = (n) => String(n).padStart(2, '0');
   const addPhotos = (o) => { if (o && typeof o === 'object') Object.keys(o).forEach(k => { const e = o[k]; if (Array.isArray(e) && e[0] > 0 && e[0] <= 99) pho.set(String(k), [Math.floor(e[0]), e[1] === 2 ? 2 : e[1] ? 1 : 0]); }); return pho.size; }; addPhotos(S.photos);
-  return { has: (id) => (!!base && have.has(String(id))) || (!!pbase && pho.has(String(id))), url: (id) => (base && have.has(String(id))) ? base + String(id) + '.mp4' : '', count: () => (base ? have.size : 0) + (pbase ? pho.size : 0),
+  return { has: (id) => (!!base && have.has(String(id))) || (!!pbase && pho.has(String(id))), url: (id) => (base && have.has(String(id))) ? base + String(id) + '.mp4' + (gen ? '?r=' + gen : '') : '', bump() { gen++; }, count: () => (base ? have.size : 0) + (pbase ? pho.size : 0),
     photo(id) { const e = pbase ? pho.get(String(id)) : null; if (!e) return null; const b = pbase + String(id) + '/'; return { images: Array.from({ length: e[0] }, (_, k) => b + two(k + 1) + '.jpg'), sound: e[1] === 2 ? b + 'sound.m4a' : e[1] ? b + 'sound.mp3' : '' }; },
     add(ids) { (ids || []).forEach(i => have.add(String(i))); return have.size; }, addPhotos, drop(ids) { (ids || []).forEach(i => { have.delete(String(i)); pho.delete(String(i)); }); return have.size; } }; })();
 function isGone(id) { if (LOCAL.has(id)) return false; const e = thumbCache[id]; return !!(e && e.gone && Date.now() - e.t < GONE_TTL); }
@@ -3181,6 +3182,7 @@ function newVideo(){
     } });
   v.addEventListener('error',()=>{
     DIAG.loadEnd(v, 'err'); if (v._url && navigator.onLine !== false) _deadLink.add(v._url);
+    if (v._url && LOCALFIX.is(v._url)) LOCALFIX.failed();      // v87: a copy on the phone would not load: is the app's server still answering?
     { const w = WARMS.find(x => x.v === v); if (w) { w.id = null; return; } }
     const el=slideOf(); if(!el) return; el._state=undefined;
     // v30/v32: TikTok's other link first; when both have failed the resolver is asked (the listed links are kept
@@ -4185,6 +4187,20 @@ window.addEventListener('resize', () => {
    posted to a free relay (ntfy.sh) under a topic name also derived from that code. The relay sees only ciphertext; it
    keeps messages 12 h; the Mac pulls and decrypts them (_dev/tools/diag_pull.js). Without the library code nothing is
    sent. Under test the relay is the test's own server (window.__diagRelay) and never ntfy.sh. */
+/* v87 (Dec 6 2026). Found on Ian's phone at 4:45 PM: after the native app had been in the background for 2.5 h, EVERY copy
+   on the phone failed to load (refused in ~6 ms; the app's loopback server had lost its socket without noticing), each
+   address was marked dead for the session, and the feed played from live links instead (slow) until the app was restarted.
+   Native app 0.9.10 checks its server whenever it comes to the front and revives it. This is the page's half: when a
+   copy fails to load the app is asked to check (at most every 3 s); if it had to revive the server, or says on its own
+   that it did, the copies' addresses are no longer treated as dead. A copy that is really missing stays marked. */
+const LOCALFIX = (() => { const base = (window.__FAVSHELL__ && typeof window.__FAVSHELL__.videoBase === 'string') ? window.__FAVSHELL__.videoBase : ''; let last = 0, n = 0, asked = 0, back = 0;
+  const is = (u) => !!base && typeof u === 'string' && u.indexOf(base) === 0;
+  function clear(why) { let k = 0; for (const u of Array.from(_deadLink)) if (is(u)) { _deadLink.delete(u); k++; } back++; LOCAL.bump(); DIAG.note('', 'the copies on the phone answer again (' + why + '), ' + k + ' given another chance'); return k; }
+  function failed() { n++; const now = Date.now(); if (now - last < 3000) return; last = now;
+    try { if (!window.__FAVSHELL__.httpCheck) return; asked++;
+      Promise.resolve(window.webkit.messageHandlers.favshell.postMessage({ op: 'http-check' })).then(r => { if (r && r.ok && r.revived) clear('asked'); }).catch(() => {}); } catch (e) {} }
+  window.__favCopiesBack = (why) => clear(String(why || 'app'));
+  return { is, failed, get n() { return n; }, get asked() { return asked; }, get back() { return back; } }; })();
 /* v86 (Ian, Dec 6 2026, on v84: 'new problems noted with scrolling getting stuck/frozen on some videos that were loading slowly').
    His phone's record of that minute: a video arrived at 7:24:51, then nothing for 13.5 s, then nine swipes handled within
    55 ms: his touches had been held up somewhere and came through all at once (the only such burst in 7,098 events; it was
