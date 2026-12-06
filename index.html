@@ -463,7 +463,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 85, APP_BUILT = 'Dec 6 7:41 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 86, APP_BUILT = 'Dec 6 7:57 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -4185,6 +4185,21 @@ window.addEventListener('resize', () => {
    posted to a free relay (ntfy.sh) under a topic name also derived from that code. The relay sees only ciphertext; it
    keeps messages 12 h; the Mac pulls and decrypts them (_dev/tools/diag_pull.js). Without the library code nothing is
    sent. Under test the relay is the test's own server (window.__diagRelay) and never ntfy.sh. */
+/* v86 (Ian, Dec 6 2026, on v84: 'new problems noted with scrolling getting stuck/frozen on some videos that were loading slowly').
+   His phone's record of that minute: a video arrived at 7:24:51, then nothing for 13.5 s, then nine swipes handled within
+   55 ms: his touches had been held up somewhere and came through all at once (the only such burst in 7,098 events; it was
+   on v84, whose second page player for the 2x sound is gone since v85). Two cheap records, so that the next one says where
+   the time went: the page itself standing still (its own clock skipped), and a touch that reached the page long after
+   the finger (the touch's own time against the page's clock, compared with the usual difference seen this session). */
+const FREEZE = (() => { let last = performance.now(), vis = last, told = 0, base = Infinity, n = 0;
+  const cur = () => { const f = document.getElementById('feed'); const el = f && f.classList.contains('open') && typeof slotEls !== 'undefined' ? slotEls['0'] : null; return el ? el.dataset.id : ''; };
+  document.addEventListener('visibilitychange', () => { vis = performance.now(); last = vis; });
+  setInterval(() => { const now = performance.now(), gap = now - last; last = now;
+    if (gap > 1500 && !document.hidden && now - vis > gap + 1000) DIAG.note(cur(), 'the page stood still', gap); }, 250);
+  document.addEventListener('touchstart', (e) => { const now = performance.now(), d = now - e.timeStamp; if (!(d > -1000 && d < 120000)) return;
+    n++; if (d < base) base = d; const late = d - base;
+    if (n > 5 && late > 600 && now - vis > late + 1000 && now - told > 2000) { told = now; DIAG.note(cur(), 'a touch reached the page late', late); } }, { capture: true, passive: true });
+  return { get base() { return base; }, get n() { return n; } }; })();
 const DIAGSEND = (() => {
   // v62 (Dec 2): ntfy.sh allows 250 messages a day per internet address (phone and Mac together; GET /v1/account shows it),
   // and a day of lend tests used it all up, then the phone retried every 30 s. Now: events and summary in one message,
