@@ -462,7 +462,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 82, APP_BUILT = 'Dec 6 6:14 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 83, APP_BUILT = 'Dec 6 6:34 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -738,21 +738,42 @@ function addInstagram(ig, from) {
   saveX(); return isNew;
 }
 const IG_KIND = { reel: 'Reel', p: 'Post', tv: 'Video' };
+/* v83 (Ian, Dec 6 2026: Instagram is part of the spec). One kept Instagram post, played by Instagram's own embed for that
+   post (the page Instagram offers for showing a post on other sites) in a frame that may run its player and nothing else:
+   no pop-ups, no leaving the frame, so 'View profile' and 'View more on Instagram' do nothing. Measured Dec 6: some reels
+   play there after a tap, some say 'Watch on Instagram' (licensed music), removed ones say so. Nothing is fetched until
+   Play is tapped; nothing is stored. */
+function igPlay(code) {
+  const g = X.ig[code]; if (!g || !/^[A-Za-z0-9_-]{3,64}$/.test(code)) return false;
+  closeOverlays();
+  const kind = g.kind === 'reel' ? 'reel' : g.kind === 'tv' ? 'tv' : 'p';
+  const b = document.createElement('div'); b.className = 'modal-backdrop'; b.id = 'igPlayer';
+  b.style.cssText = 'background:#000;padding:0;display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;z-index:60';
+  b.innerHTML = '<div style="flex:0 0 auto;display:flex;align-items:center;gap:12px;padding:calc(env(safe-area-inset-top, 0px) + 8px) 12px 8px;color:#fff">' +
+      '<button class="modal-btn" id="igBack">&lsaquo; Back</button><div style="font-size:13px;opacity:.75">Instagram&rsquo;s own player' + (X.from['ig:' + code] ? ' &middot; from ' + esc(X.from['ig:' + code]) : '') + '</div></div>' +
+    '<iframe id="igFrame" title="Instagram post" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" allow="autoplay; encrypted-media" style="flex:1 1 auto;width:100%;border:0;background:#fff"></iframe>' +
+    '<div style="flex:0 0 auto;padding:8px 14px calc(env(safe-area-inset-bottom, 0px) + 10px);color:#999;font-size:12px">Tap the picture to play. Some posts can only be watched on Instagram itself. The links inside this frame are switched off.</div>';
+  document.body.appendChild(b);
+  b.querySelector('#igFrame').src = 'https://www.instagram.com/' + kind + '/' + code + '/embed/';
+  b.querySelector('#igBack').onclick = () => { closeOverlays(); igSheet(); };
+  return true;
+}
 function igSheet() {
   closeOverlays();
   const rows = Object.keys(X.ig).map(code => Object.assign({ code }, X.ig[code])).sort((a, b) => b.at - a.at);
   const b = document.createElement('div'); b.className = 'modal-backdrop'; b.id = 'igSheet';
   b.innerHTML = '<div class="modal-card ig-card"><div class="modal-title">Instagram links (' + rows.length + ')</div>' +
-    '<div class="modal-message">Kept from links you were sent. They can\'t be played in the app yet; they\'re saved so nothing is lost, and they come along in backups.</div>' +
+    '<div class="modal-message">Kept from links you were sent. Play uses Instagram\'s own player for that one post: some posts play there, some can only be watched on Instagram itself. They come along in backups.</div>' +
     '<div class="ig-list">' + rows.map(r => '<div class="ig-row" data-code="' + esc(r.code) + '"><div class="ig-what"><b>' + (IG_KIND[r.kind] || 'Post') + '</b>' +
       (X.from['ig:' + r.code] ? ' · from ' + esc(X.from['ig:' + r.code]) : '') + '<span class="ig-date"> · kept ' + esc(new Date(r.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })) + '</span><div class="ig-code">' + esc(r.code) + '</div></div>' +
-      '<button class="modal-btn ig-copy">Copy link</button><button class="modal-btn ig-del">Remove</button></div>').join('') + '</div>' +
+      '<button class="modal-btn primary ig-play">Play</button><button class="modal-btn ig-copy">Copy link</button><button class="modal-btn ig-del">Remove</button></div>').join('') + '</div>' +
     '<div class="modal-actions"><button class="modal-btn primary" id="igDone">Done</button></div></div>';
   document.body.appendChild(b);
   b.onclick = (e) => { if (e.target === b) closeOverlays(); };
   b.querySelector('#igDone').onclick = () => closeOverlays();
   b.querySelectorAll('.ig-row').forEach(row => {
     const code = row.dataset.code;
+    row.querySelector('.ig-play').onclick = () => igPlay(code);
     row.querySelector('.ig-copy').onclick = () => { const u = (X.ig[code] || {}).url || ''; try { navigator.clipboard.writeText(u).then(() => toast('Link copied'), () => toast(u)); } catch (e) { toast(u); } };
     row.querySelector('.ig-del').onclick = () => confirmModal({ title: 'Remove this Instagram link?', confirmLabel: 'Remove', destructive: true, message: 'It is only kept here; nothing else changes.',
       onConfirm: () => { delete X.ig[code]; delete X.from['ig:' + code]; saveX(); renderHome(); if (Object.keys(X.ig).length) igSheet(); else closeOverlays(); toast('Removed'); } });
@@ -1219,7 +1240,7 @@ function renderHome() {
   });
   const nIg = Object.keys(X.ig || {}).length;                      // v55: Instagram links kept so far
   if (nIg) { const t = document.createElement('div'); t.className = 'cat-tile ig'; t.id = 'igTile';
-    t.innerHTML = '<div class="name">Instagram</div><div class="count">' + nIg + ' kept  ·  no playback yet</div>'; t.onclick = igSheet; grid.appendChild(t); }
+    t.innerHTML = '<div class="name">Instagram</div><div class="count">' + nIg + ' kept  ·  tap to play</div>'; t.onclick = igSheet; grid.appendChild(t); }
   followTile(grid);                                                  // v81: new posts from creators you follow
   linksHealthSoon();
   const add = document.createElement('div');
@@ -2209,7 +2230,9 @@ const FFAUX = {
       if (a.paused && !v.paused) { const p = a.play(); if (p) p.catch(() => {}); return; }
       if (a.seeking || a.readyState < 3 || this.syncs >= 6) return;
       const off = a.currentTime - v.currentTime;
-      if (Math.abs(off) > 0.16) { if (Math.abs(off) < 1) this.head = Math.max(0, Math.min(0.8, this.head - 0.7 * off)); this.sync(); } }, 150);
+      // v83: the first re-alignment uses the usual head start again (a late first start is a one-off: the player was
+      // not ready); only if that also lands away is the head start moved, by half the error (the simulator over-corrected).
+      if (Math.abs(off) > 0.16) { if (this.syncs >= 2 && Math.abs(off) < 1) this.head = Math.max(0, Math.min(0.6, this.head - 0.5 * off)); this.sync(); } }, 150);
     return true;
   },
   stop() { if (!this.on) return false; this.on = false; clearInterval(this.tick); const v = this.v, a = this.a; this.v = null;
@@ -3829,7 +3852,7 @@ function runPackImport(file) {
 async function exportBackup() {
   flushSave(true);
   const name = 'favorites-backup-' + new Date().toISOString().slice(0, 10) + '.json';
-  const file = new File([JSON.stringify({ kind: 'favorites-backup', v: 1, at: new Date().toISOString(), app: APP_VERSION, state, x: X, shuffle: SH })], name, { type: 'application/json' });
+  const file = new File([JSON.stringify({ kind: 'favorites-backup', v: 1, at: new Date().toISOString(), app: APP_VERSION, state, x: X, shuffle: SH, follow: FOLLOW.load() })], name, { type: 'application/json' });
   try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; } }
   catch (e) { if (e && e.name === 'AbortError') return; }
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; document.body.appendChild(a); a.click(); a.remove();
@@ -3839,15 +3862,17 @@ function readBackup(text) {
   let j = null; try { j = JSON.parse(text); } catch (e) {}
   const st = j && j.kind === 'favorites-backup' ? j.state : null;
   if (!st || !Array.isArray(st.items) || !Array.isArray(st.categories) || !st.items.every(i => i && i.id)) return null;
-  return { at: j.at, state: st, x: (j.x && typeof j.x === 'object') ? j.x : null, shuffle: (j.shuffle && typeof j.shuffle === 'object') ? j.shuffle : null };
+  return { at: j.at, state: st, x: (j.x && typeof j.x === 'object') ? j.x : null, shuffle: (j.shuffle && typeof j.shuffle === 'object') ? j.shuffle : null,
+    follow: (j.follow && j.follow.v === 1 && j.follow.who && typeof j.follow.who === 'object') ? j.follow : null };      // v83
 }
-function applyBackup(st, x, sh) {
+function applyBackup(st, x, sh, fw) {
   LIB.putSnapAs('before-import', JSON.stringify(state));      // undo copy of what was here
   LIB.putSnapAs('before-import-x', JSON.stringify(X));
   st.version = DATA_VERSION; st.hydrated = true; st.purged = st.purged || [];
   state = st; flushSave(true);
   if (x) { X = x; normX(); saveX(); }                         // a backup from before v9 has none: keep what is here
   if (sh) { SH = sh; normSH(); saveSH(true); }
+  if (fw) { FOLLOW.d = fw; FOLLOW.save(); }                    // v83: creators followed (a backup from before v83 has none: keep what is here)
   renderHome();
 }
 function importBackup(file) {
@@ -3859,7 +3884,7 @@ function importBackup(file) {
     const filed = st.items.filter(i => i.category && i.category !== 'Uncategorized' && i.category !== DELETED).length;
     confirmModal({ title: 'Replace with this backup?', confirmLabel: 'Replace', destructive: true,
       message: 'Backup from ' + formatDate(b.at) + ': ' + st.items.length + ' videos, ' + cats + ' categories, ' + filed + ' videos filed. What is on this phone now is kept as an undo copy.',
-      onConfirm: () => { applyBackup(st, b.x, b.shuffle); toast('Backup restored'); } });
+      onConfirm: () => { applyBackup(st, b.x, b.shuffle, b.follow); toast('Backup restored'); } });
   }).catch(() => toast('Could not read that file'));
 }
 /* ---- v13: import a list of links (a whole message thread gathered on the Mac, or pasted text) ----
