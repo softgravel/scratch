@@ -460,7 +460,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 77, APP_BUILT = 'Dec 6 2:59 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 78, APP_BUILT = 'Dec 6 3:52 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -3655,9 +3655,15 @@ function importBackup(file) {
    get the sender label if they had none), videos deleted for good are never brought back, short
    links are expanded through the resolver one at a time, Instagram links are counted and left out. */
 function parseImport(text) {
-  let from = '', raw = [];
+  let from = '', raw = [], saved = false; const info = {};
+  // v78: a file may say  "as": "saved"  (videos Ian saved himself: they go to his library unfiled, not to Shared with me),
+  // and an item may carry the date it was saved or sent and its caption:  { id, date: 'YYYY-MM-DD HH:MM:SS', meta: { author, handle, desc } }
   try { const j = JSON.parse(text); const arr = Array.isArray(j) ? j : (j && Array.isArray(j.items) ? j.items : null);
-    if (arr) { from = (j && typeof j.from === 'string') ? j.from.trim().slice(0, 40) : ''; raw = arr.map(e => typeof e === 'string' ? e : String((e && (e.url || e.id)) || '')); } } catch (e) {}
+    if (arr) { from = (j && typeof j.from === 'string') ? j.from.trim().slice(0, 40) : ''; saved = !!(j && j.as === 'saved'); if (saved) from = '';
+      raw = arr.map(e => typeof e === 'string' ? e : String((e && (e.url || e.id)) || ''));
+      arr.forEach(e => { if (e && typeof e === 'object' && /^\d{15,20}$/.test(String(e.id || ''))) info[String(e.id)] = {
+        date: /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(String(e.date || '')) ? e.date : '',
+        meta: (e.meta && typeof e.meta === 'object') ? { author: String(e.meta.author || '').slice(0, 200), handle: String(e.meta.handle || '').slice(0, 100), desc: String(e.meta.desc || '').slice(0, 4000) } : null }; }); } } catch (e) {}
   if (!raw.length) { const m = /^\s*from:\s*(.+)$/im.exec(text); if (m) from = m[1].trim().slice(0, 40); raw = text.match(/https?:\/\/[^\s"'<>]+|\b\d{17,20}\b/g) || []; }
   const ids = [], shorts = [], igs = []; let ig = 0, bad = 0; const seen = new Set();
   raw.forEach(u => {
@@ -3668,10 +3674,11 @@ function parseImport(text) {
     const g = igParse(u); if (g) { if (!igs.some(x => x.code === g.code)) igs.push(g); ig++; return; }
     if (/tiktok/i.test(u)) bad++;
   });
-  return { from, ids, shorts, ig, igs, bad };
+  return { from, ids, shorts, ig, igs, bad, saved, info };
 }
 async function runImport(p, onProgress) {
-  const res = { added: 0, already: 0, deletedForGood: 0, unreadable: p.bad, instagram: 0, igAlready: 0, labelled: 0, from: p.from };
+  const res = { added: 0, already: 0, deletedForGood: 0, unreadable: p.bad, instagram: 0, igAlready: 0, labelled: 0, from: p.from, saved: !!p.saved };
+  const info = p.info || {};
   (p.igs || []).forEach(g => { if (addInstagram(g, p.from)) res.instagram++; else res.igAlready++; });     // v55: kept, not dropped
   const ids = p.ids.slice();
   for (let i = 0; i < p.shorts.length; i++) {                 // short links: ask the resolver, politely
@@ -3684,10 +3691,13 @@ async function runImport(p, onProgress) {
   const have = new Map(state.items.map(i => [i.id, i])), purged = new Set(state.purged || []), now = new Date().toISOString().replace('T', ' ').slice(0, 19), fresh = [];
   ids.forEach(id => {
     if (purged.has(id)) { res.deletedForGood++; return; }
+    const nf = info[id] || {};
+    if (nf.meta && (nf.meta.author || nf.meta.handle || nf.meta.desc) && !purged.has(id)) metaSet(id, nf.meta);
     if (have.has(id)) { res.already++; if (p.from && !X.from[id]) { X.from[id] = p.from; res.labelled++; } return; }
-    fresh.push({ id, date: now, category: SHARED_CAT }); if (p.from) X.from[id] = p.from; res.added++;
+    fresh.push({ id, date: nf.date || now, category: p.saved ? 'Uncategorized' : SHARED_CAT }); if (p.from) X.from[id] = p.from; res.added++;
   });
-  if (fresh.length) { state.items = fresh.concat(state.items); if (!state.categories.includes(SHARED_CAT)) state.categories.unshift(SHARED_CAT); }
+  if (fresh.some(f => f.date !== now)) fresh.sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);      // v78: newest first, like the rest of the library
+  if (fresh.length) { state.items = fresh.concat(state.items); if (!p.saved && !state.categories.includes(SHARED_CAT)) state.categories.unshift(SHARED_CAT); if (p.saved && !state.categories.includes('Uncategorized')) state.categories.unshift('Uncategorized'); }
   if (res.added || res.labelled || res.instagram) { flushSave(true); saveX(); renderHome(); }
   return res;
 }
@@ -3696,7 +3706,7 @@ function importList(text) {
   if (!p.ids.length && !p.shorts.length && !(p.igs || []).length) { toast('No TikTok or Instagram links found in that'); return; }
   const pm = progressModal('Importing links'); pm.set((p.ids.length + p.shorts.length) + ' links found…');
   runImport(p, t => pm.set(t)).then(r => { pm.close();
-    infoModal('Links imported' + (r.from ? ' from ' + r.from : ''), 'Added to “Shared with me”: ' + r.added + '\nAlready in your library: ' + r.already + (r.labelled ? ' (' + r.labelled + ' now marked as sent by ' + r.from + ')' : '') +
+    infoModal('Links imported' + (r.from ? ' from ' + r.from : ''), (r.saved ? 'Added to your saved videos: ' : 'Added to “Shared with me”: ') + r.added + '\nAlready in your library: ' + r.already + (r.labelled ? ' (' + r.labelled + ' now marked as sent by ' + r.from + ')' : '') +
       (r.deletedForGood ? '\nDeleted for good earlier, left out: ' + r.deletedForGood : '') + (r.instagram || r.igAlready ? '\nInstagram links kept (can\'t be played here yet): ' + r.instagram + (r.igAlready ? ' new, ' + r.igAlready + ' already kept' : '') : '') + (r.unreadable ? '\nCould not be read: ' + r.unreadable : '')); })
     .catch(() => { pm.close(); toast('Import failed'); });
 }
