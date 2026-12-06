@@ -463,7 +463,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 84, APP_BUILT = 'Dec 6 6:43 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 85, APP_BUILT = 'Dec 6 7:41 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -2207,40 +2207,55 @@ function toggleCurrent() {
    pitch correction (it never changes speed while playing, which is what makes the phone jump). Measured: that sound runs
    51-77 ms after the hold starts when the second player was prepared, then stays a constant 56-90 ms behind (no drift),
    hence the head start below; unprepared it took up to 1 s and could sit seconds away, hence the watch that re-aligns it.
-   Anything else (no copy on the phone, sound off, TikTok's player) keeps the old way. window.__ffNoAux = true: old way. */
+   Anything else (no copy on the phone, sound off, TikTok's player) keeps the old way. window.__ffNoAux = true: old way.
+   v85 (Ian, Dec 6 2026, on v84: 'video seems to jump less now on 2x start but 2x audio is now corrupted/broken/intermittent').
+   The phone's run of v84 (5 videos x 2 holds): picture 0 steps back in 10 holds, 4.0 s per hold; but on the sharper copies
+   (1080x1920) the second page player took ~0.3 s for every seek, sat 0.45-0.55 s behind at 300 ms and was re-aligned 4-5
+   times in a 2 s hold (each one a break in the sound); on the small copies once. So the sound of the hold no longer comes
+   from a page player at all: the native app (0.9.9+, __FAVSHELL__.ff2x) plays the copy's sound itself through the
+   system's time-stretcher (2x, pitch kept), from any moment at once, with nothing to seek. The picture part is unchanged.
+   An older native app has no such player: there the hold is done the old way (before v82). */
 const FFAUX = {
-  a: null, id: '', on: false, v: null, prevMuted: false, tick: null, prepT: null, lastSync: 0, syncs: 0, HEAD: 0.075, head: 0.075,
-  ok(el) { const v = el && el._vid; return !!(v && !el._official && !window.__ffNoAux && LOCAL.url(el.dataset.id) && !desiredMuted && audioUnlocked && v.currentSrc && !v.muted); },
-  node() { if (!this.a) { const a = document.createElement('audio'); a.preload = 'auto'; a.defaultPlaybackRate = 2; this.a = a; } return this.a; },
-  prepare(el) { if (this.on || !this.ok(el)) return false; const a = this.node(); if (this.id === el.dataset.id) return true;
-    this.id = el.dataset.id; try { a.src = el._vid.currentSrc; a.preservesPitch = true; a.webkitPreservesPitch = true; a.playbackRate = 2; a.load(); } catch (e) {} return true; },
+  id: '', no: '', on: false, v: null, vid: '', prevMuted: false, tick: null, prepT: null, starts: 0, fixes: 0, fail: '', last: null, lastT: 0, n: 0,
+  can() { const s = window.__FAVSHELL__; return !!(s && s.ff2x && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.favshell); },
+  say(m) { try { return Promise.resolve(window.webkit.messageHandlers.favshell.postMessage(Object.assign({ op: 'ff' }, m))); } catch (e) { return Promise.reject(e); } },
+  ok(el) { const v = el && el._vid; return !!(v && !el._official && !window.__ffNoAux && this.can() && LOCAL.url(el.dataset.id) && !desiredMuted && audioUnlocked && v.currentSrc && !v.muted); },
+  prepare(el) { if (this.on || !this.ok(el)) return false; const id = el.dataset.id; if (this.id === id) return true;
+    this.id = id; this.say({ do: 'prepare', id }).then(r => { if (r && !r.ok) { this.fail = String(r.why || ''); this.no = id; } }).catch(() => {}); return true; },
   soon(el, again) { clearTimeout(this.prepT); this.prepT = setTimeout(() => { if (slotEls['0'] !== el || holding) return;      // once the video has settled: nothing extra during swipes
       if ((animating || dragging || !this.prepare(el)) && !again) this.soon(el, true); }, again ? 1600 : 900); },
-  sync() { const a = this.a, v = this.v; if (!a || !v) return; try { a.currentTime = Math.max(0, Math.min(v.currentTime + this.head, (v.duration || 1e9) - 0.05)); } catch (e) {} this.syncs++; this.lastSync = performance.now(); },
+  // The app plays the copy's sound from where the picture is (it adds its own head start for the output's delay).
+  play() { const v = this.v, my = ++this.starts; this.lastT = v.currentTime;
+    this.say({ do: 'start', id: this.vid, t: v.currentTime, silent: !!window.__hush }).then(r => { this.last = r;
+      if (my !== this.starts || !this.on || this.v !== v || (r && r.ok)) return;
+      this.fail = String((r && r.why) || 'no answer'); this.no = this.vid; this.giveUp(v);
+    }).catch(() => { if (my === this.starts && this.on && this.v === v) { this.fail = 'bridge'; this.giveUp(v); } }); },
+  // The app has no sound for this video (its copy is on the Mac, not on the phone, or has no sound track): the hold goes on the old way.
+  giveUp(v) { this.on = false; this.v = null; clearInterval(this.tick); try { v.preservesPitch = true; v.webkitPreservesPitch = true; } catch (e) {} v.muted = this.prevMuted; },
   start(el) {
-    if (!this.prepare(el)) return false;
-    const v = el._vid, a = this.a; this.on = true; this.v = v; this.prevMuted = v.muted; this.syncs = 0; this.head = this.HEAD;
+    if (!this.ok(el) || this.no === el.dataset.id) return false;
+    const v = el._vid; this.on = true; this.v = v; this.vid = el.dataset.id; this.id = this.vid; this.prevMuted = v.muted; this.fixes = 0; this.n = 0; this.fail = '';
     try { v.preservesPitch = false; v.webkitPreservesPitch = false; v.playbackRate = 2; } catch (e) {}
     v.muted = true;
-    try { a.muted = false; a.playbackRate = 2; } catch (e) {}
-    this.sync(); { const p = a.play(); if (p) p.catch(() => {}); }
+    this.play();
     clearInterval(this.tick);
-    // The watch: if the sound sits more than 0.16 s from the picture (a player that was not prepared, or the video
-    // looped), it is put back, with the head start corrected by what was just seen; at most 5 times in one hold.
-    this.tick = setInterval(() => { if (!this.on || this.v !== v) return; if (performance.now() - this.lastSync < 450) return;
-      if (a.paused && !v.paused) { const p = a.play(); if (p) p.catch(() => {}); return; }
-      if (a.seeking || a.readyState < 3 || this.syncs >= 6) return;
-      const off = a.currentTime - v.currentTime;
-      // v83: the first re-alignment uses the usual head start again (a late first start is a one-off: the player was
-      // not ready); only if that also lands away is the head start moved, by half the error (the simulator over-corrected).
-      if (Math.abs(off) > 0.16) { if (this.syncs >= 2 && Math.abs(off) < 1) this.head = Math.max(0, Math.min(0.6, this.head - 0.5 * off)); this.sync(); } }, 150);
+    // The watch. The sound runs on the phone's sound clock and the picture at 2x beside it, so normally nothing is
+    // touched for the whole hold (v82-v84 re-aligned a page player again and again: that was the broken sound). Only:
+    // the video started over (it loops) -> the sound starts over with it; and, looked at every 0.6 s, the sound more
+    // than 0.3 s from the picture (the picture stalled) -> started again from the picture, at most 3 times a hold.
+    this.tick = setInterval(() => { if (!this.on || this.v !== v) return; if (slotEls['0'] !== el) { stopFF(); return; }
+      const t = v.currentTime, back = t < this.lastT - 0.3; this.lastT = t; this.n++;
+      if (back) { this.play(); return; }
+      if (this.n % 4 || this.fixes >= 3 || v.paused || v.seeking) return;
+      const my = this.starts; this.say({ do: 'status' }).then(r => { if (!this.on || this.v !== v || my !== this.starts || !r || r.heard === undefined) return;
+        this.off = r.heard - v.currentTime; if (Math.abs(this.off) > 0.3 && v.currentTime < r.end - 0.3) { this.fixes++; this.play(); } }).catch(() => {}); }, 150);
     return true;
   },
-  stop() { if (!this.on) return false; this.on = false; clearInterval(this.tick); const v = this.v, a = this.a; this.v = null;
-    try { a.pause(); } catch (e) {}
+  stop() { if (!this.on) return false; this.on = false; clearInterval(this.tick); const v = this.v; this.v = null; this.starts++;
+    this.say({ do: 'stop' }).catch(() => {});
     if (v) { try { v.preservesPitch = false; v.webkitPreservesPitch = false; v.playbackRate = 1; } catch (e) {} v.muted = this.prevMuted; }
     return true; },
-  drop() { this.stop(); clearTimeout(this.prepT); if (this.a && this.id) { try { this.a.pause(); this.a.removeAttribute('src'); this.a.load(); } catch (e) {} } this.id = ''; }
+  drop() { this.stop(); clearTimeout(this.prepT); this.id = ''; }
 };
 let _ffCheck = null;
 function ffNudge(v) { try { v.currentTime = v.currentTime + 0.02; const p = v.play(); if (p) p.catch(()=>{}); } catch (e) {} }
