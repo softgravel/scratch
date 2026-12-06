@@ -48,7 +48,7 @@
   #shuffleTile .count { font-size:13px; color:#9fb4d6; margin-top:3px; }
   #shuffleBar { display:none; flex:1; justify-content:center; gap:6px; }
   #shuffleBar.open { display:flex; }
-  #shuffleBar button { font-size:12px; font-weight:600; padding:6px 11px; border-radius:14px; border:0; background:rgba(0,0,0,.4); color:rgba(255,255,255,.8); }
+  #shuffleBar button { font-size:12px; font-weight:600; padding:6px 11px; border-radius:14px; border:0; background:rgba(255,255,255,.12); color:rgba(255,255,255,.8); }
   #shuffleBar button.on { background:rgba(255,255,255,.92); color:#000; }
   #homeSearch { display:flex; align-items:center; gap:8px; width:100%; margin-bottom:14px; padding:11px 14px; border-radius:12px; border:1px solid var(--line);
     background:var(--panel); color:var(--dim); font-size:15px; text-align:left; }
@@ -170,13 +170,18 @@
   }
 
   /* ===================== FEED ===================== */
-  #feed { position:fixed; inset:0; background:#000; display:none; flex-direction:column; z-index:20; }
+  /* v76 (Ian, Dec 6, with a TikTok screenshot: 'Like tiktok' ... 'We might as well put the nav bar in the black space at the
+     bottom too'): the video area runs from the very top of the screen down to a black bar at the bottom (TikTok's is 83
+     points on his phone; this one is 48 + the home-indicator inset = 82), and the feed's own bar (back, label, shuffle)
+     sits in that black bar instead of over the top of the picture. Phone-shaped videos fill the area as before; with the
+     area shorter, less of their width is cut off (about 10 % instead of 18 %) and they are enlarged less. */
+  #feed { position:fixed; inset:0; background:#000; display:none; flex-direction:column; z-index:20; --feedbar:calc(48px + env(safe-area-inset-bottom)); }
   #feed.open { display:flex; }
   .feed-top {
-    position:absolute; top:0; left:0; right:0; z-index:8;
+    position:absolute; bottom:0; left:0; right:0; z-index:8; height:var(--feedbar); box-sizing:border-box;
     display:flex; align-items:center; gap:10px;
-    padding:max(12px,env(safe-area-inset-top)) 12px 8px;
-    background:linear-gradient(to bottom,rgba(0,0,0,.55),transparent);
+    padding:0 12px env(safe-area-inset-bottom);
+    background:#000;
   }
   .feed-label {
     flex:1; font-size:13px; font-weight:600; text-align:center;
@@ -186,7 +191,7 @@
      track holds exactly three slides (prev / current / next) that we move with a
      CSS transform in response to swipe gestures. This eliminates the entire class
      of native-scroll + scroll-snap + momentum bugs. */
-  #stage { position:absolute; inset:0; overflow:hidden; touch-action:none; background:#000; }
+  #stage { position:absolute; inset:0 0 var(--feedbar) 0; overflow:hidden; touch-action:none; background:#000; }
   #track { position:absolute; left:0; top:0; width:100%; will-change:transform; }
   /* The cross-origin iframe would swallow all touches, so it never receives
      pointer events — we drive play/pause ourselves and capture every gesture on
@@ -217,14 +222,14 @@
   .slide-media .photos img { position:relative; inset:auto; flex:0 0 100%; width:100%; height:100%; object-fit:contain; opacity:1 !important;
     scroll-snap-align:center; scroll-snap-stop:always; filter:none; transform:none; transition:none; }
   /* v35 (Ian, Nov 19): dots as on TikTok, no automatic advance */
-  .photo-dots { position:absolute; left:0; right:0; bottom:calc(max(26px,env(safe-area-inset-bottom)) + 4px); z-index:7; display:flex; justify-content:center; gap:5px; pointer-events:none; }
+  .photo-dots { position:absolute; left:0; right:0; bottom:18px; z-index:7; display:flex; justify-content:center; gap:5px; pointer-events:none; }
   .photo-dots i { width:6px; height:6px; border-radius:50%; background:rgba(255,255,255,.4); box-shadow:0 0 2px rgba(0,0,0,.5); transition:background .15s; }
   .photo-dots i.on { background:#fff; }
   .photo-dots.many i { width:4px; height:4px; }
   .photo-dots.many { gap:3px; }
   .thumb-photos { position:absolute; right:4px; top:4px; font-size:9px; color:#fff; background:rgba(0,0,0,.55); padding:1px 5px; border-radius:3px; }
   /* v4: progress / scrub bar along the bottom of every video */
-  .scrub { position:absolute; left:0; right:0; bottom:max(2px,calc(env(safe-area-inset-bottom) - 12px)); height:30px; z-index:8; touch-action:none; }
+  .scrub { position:absolute; left:0; right:0; bottom:-7px; height:30px; z-index:8; touch-action:none; }
   .scrub-track { position:absolute; left:10px; right:10px; bottom:9px; height:2px; border-radius:3px; background:rgba(255,255,255,.26); overflow:hidden; transition:height .12s ease, bottom .12s ease; }
   .scrub-fill { height:100%; width:0; background:rgba(255,255,255,.9); border-radius:3px; }
   .scrub.active .scrub-track { height:8px; bottom:6px; }
@@ -297,7 +302,7 @@
     pointer-events:none;
   }
   .slide-overlay {
-    position:absolute; left:0; right:74px; bottom:calc(max(26px,env(safe-area-inset-bottom)) + 14px); transition:opacity .12s;
+    position:absolute; left:0; right:74px; bottom:20px; transition:opacity .12s;
     padding:0 16px; z-index:6; pointer-events:none;
     text-shadow:0 1px 4px rgba(0,0,0,.65);
   }
@@ -311,7 +316,7 @@
   .slide-title { font-size:12px; font-weight:600; color:rgba(255,255,255,.8); }
   .slide-cat { font-size:12px; color:rgba(255,255,255,.7); margin-top:1px; }
   .rail {
-    position:absolute; right:10px; bottom:max(118px,calc(env(safe-area-inset-bottom) + 108px));
+    position:absolute; right:10px; bottom:92px;
     display:flex; flex-direction:column; align-items:center; gap:16px; z-index:7;
   }
   .rail-btn {
@@ -455,7 +460,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 75, APP_BUILT = 'Dec 5 9:25 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 76, APP_BUILT = 'Dec 6 2:26 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -1843,16 +1848,35 @@ stage.addEventListener('pointermove', (e) => {
 // (no restart cost: it is already moving). If the drag comes back, it is paused and put back
 // exactly where it was (v17 keeps places).
 let _earlyDir = 0;
+// v76 (Ian's phone, Dec 6: with sound, a video already moving stalled 25-90 ms, sometimes 0.3-0.5 s, at the moment its
+// sound came on at the lift; silent runs at the same pace started in 8-9 ms). How a swiped-to video's sound comes on is
+// now a setting, given by the native app (window.__FAVSHELL__.soundMode; a test may set window.__soundMode):
+//   ''       as before: started silently during the drag, its sound switched on at the lift
+//   'ready'  a video waiting at its first picture has its sound switched on while it is PAUSED (silent: nothing plays);
+//            the drag starts nothing; the lift only has to start it (the video being left plays on until then)
+//   'early'  started silently during the drag, its sound on at its first picture, still during the drag
+//   'both'   waiting videos have their sound on while paused (as 'ready'), and the drag starts the next one as it is,
+//            with its sound, while the one on screen is muted: nothing is left to do at the lift
+// Only where the page needs no gesture for sound (the native app); the Home Screen app never gets a mode.
+const soundMode = () => window.__soundMode || (window.__FAVSHELL__ && window.__FAVSHELL__.soundMode) || '';
+const soundWanted = () => !(desiredMuted || !audioUnlocked);
+const soundReady = () => { const m = soundMode(); return (m === 'ready' || m === 'both') && soundWanted(); };
+function readySound(v, still) { if (!soundReady()) return;
+  setTimeout(() => { try { if (soundReady() && v.paused && v.muted && still()) v.muted = false; } catch (e) {} }, 120); }      // a moment after the pause, so no sound slips out
 function earlyStart(dir) {
   if (dir === _earlyDir) return;
   earlyStop(); if (!dir) return;
   const inc = slotEls[String(dir)]; if (!inc || !inc._vid || inc._vidId !== inc.dataset.id || inc.classList.contains('unavailable-slide')) return;
+  if (soundMode() === 'ready' && soundWanted() && inc._vid.paused && !inc._vid.muted) return;      // v76: its sound is on and it waits at its first picture: it starts at the lift
+  const loud = soundMode() === 'both' && soundWanted() && inc._vid.paused && !inc._vid.muted;      // v76 'both': started as it is, with its sound
   const v = inc._vid; inc._earlyPos = v.currentTime; inc._wantPlay = true; _earlyDir = dir;
   // Same muted start as v22 (its sound comes on at its first frame, still during the drag: turning
   // the sound on later, at the lift, stalled the picture ~0.15 s in WebKit); the video being left
   // is muted meanwhile so the two never sound together.
   const cur = slotEls['0'];
   if (!(desiredMuted || !audioUnlocked) && cur && cur._vid && !cur._vid.muted) { cur._vid.muted = true; cur._earlyMuted = true; }
+  if (loud) { inc._deferUnmute = 0; inc._earlyLoud = true; const p = v.play(); if (p) p.catch(()=>{}); return; }
+  if (soundMode() === 'early' && soundWanted()) { playWithSound(inc, v, false); return; }      // v76: its sound comes on at its first picture, still during the drag
   inc._deferUnmute = 0; v.muted = true; const p = v.play(); if (p) p.catch(()=>{});   // v36: muted while dragging; the sound comes on at the lift (a gesture)
 }
 function earlyStop() {
@@ -1861,7 +1885,7 @@ function earlyStop() {
   const cur = slotEls['0']; if (cur && cur._earlyMuted) { cur._earlyMuted = false; if (cur._vid && !desiredMuted && audioUnlocked) cur._vid.muted = false; }
   if (!inc || !inc._vid) return;
   const v = inc._vid; inc._wantPlay = false; inc._deferUnmute = 0;
-  try { v.pause(); v.muted = true; if (inc._earlyPos != null && Math.abs(v.currentTime - inc._earlyPos) > 0.03) v.currentTime = inc._earlyPos; } catch (e) {}
+  try { v.pause(); if (inc._earlyLoud && soundReady()) inc._earlyLoud = false; else v.muted = true; if (inc._earlyPos != null && Math.abs(v.currentTime - inc._earlyPos) > 0.03) v.currentTime = inc._earlyPos; } catch (e) {}
 }
 
 // Start the video being swiped to (and stop the one leaving) as soon as the swipe is decided.
@@ -2844,7 +2868,7 @@ function loadWarm(w, id, role) {
   if (!w.v) { if (!vpool.length) return; w.v = vpool.pop(); warmHolder().appendChild(w.v); }
   const v = w.v; w.id = id; v.muted = true; v._url = pk.url; v.src = pk.url; DIAG.loadStart(v, id, pk.kind, role); try { v.load(); v.playbackRate = 1; } catch (e) {}
   _lastPrimeAt = Date.now();
-  const settle = () => { if (w.v === v && v._url === pk.url) { try { v.pause(); if (v.currentTime > 0.4) v.currentTime = 0; } catch (e) {} } };   // if no picture was reported it ran on: back to the start
+  const settle = () => { if (w.v === v && v._url === pk.url) { try { v.pause(); if (v.currentTime > 0.4) v.currentTime = 0; } catch (e) {} readySound(v, () => w.v === v && v._url === pk.url); } };   // if no picture was reported it ran on: back to the start (v76: and its sound on while it waits)
   const p = v.play(); if (p) p.catch(() => {});
   onFrame(v, settle); setTimeout(settle, 2500);
 }
@@ -2939,7 +2963,7 @@ function revealWhenPainted(el, v){
   }
 }
 function acquireVideo(){ return vpool.pop() || newVideo(); }
-function releaseVideo(v){ if(!v) return; v._url=''; v._ld=null; try{ v.pause(); v.preservesPitch=false; v.webkitPreservesPitch=false; v.playbackRate=1; v.removeAttribute('src'); v.load(); }catch(e){} if(v.parentNode) v.parentNode.removeChild(v); if(vpool.length<5) vpool.push(v); }
+function releaseVideo(v){ if(!v) return; v._url=''; v._ld=null; try{ v.pause(); v.muted=true; v.preservesPitch=false; v.webkitPreservesPitch=false; v.playbackRate=1; v.removeAttribute('src'); v.load(); }catch(e){} if(v.parentNode) v.parentNode.removeChild(v); if(vpool.length<5) vpool.push(v); }
 
 // Called SYNCHRONOUSLY from the tap that opens the feed (a real user gesture),
 // so the feed can start with sound ON. We pre-create the pooled <video>
@@ -3144,7 +3168,8 @@ document.addEventListener('visibilitychange', () => {
 let _primeOff = false, _lastPrimeAt = 0, _primeStrikes = 0;   // v36: two strikes (one wrongly switched it off 3 times on Ian's phone)
 function primeFrame(el, v) {
   const src = v.src;
-  const settle = () => { if (v.src !== src || el._vid !== v) return; if (el._wantPlay || slotEls['0'] === el) return; v.pause(); };
+  const settle = () => { if (v.src !== src || el._vid !== v) return; if (el._wantPlay || slotEls['0'] === el) return; v.pause();
+    readySound(v, () => v.src === src && el._vid === v && !el._wantPlay && slotEls['0'] !== el); };      // v76
   if (!src || _primeOff || el._primedSrc === src) { settle(); return; }
   el._primedSrc = src; _lastPrimeAt = Date.now();
   const p = v.play(); if (p) p.catch(()=>{});
@@ -3168,7 +3193,7 @@ function mountSlot(el, active){
       el._wantPlay = true;
       playWithSound(el, v);   // v23: muted start, sound at the first frame (falls back to muted if sound is refused)
     } else if (el._gestureSound && el._wantPlay) { el._gestureSound = false; playWithSound(el, v, true); }   // v36: mounted at the lift
-    else { v.muted=true; primeFrame(el, v); }
+    else { if (!(soundReady() && el._primedSrc === v.src && v.paused && !v.muted)) v.muted=true; primeFrame(el, v); }   // v76: one already waiting with its sound on stays so
   };
   if(el._vidId===id && v.src){ const c=cacheGet(id); if(c){ upgradePoster(el, c.poster); if(c.images) mountPhotos(el, c.images); } applyState(); if(active){ DIAG.watch(el, v); armLinkHedge(el); } return; }         // already mounted
   el._token=(el._token||0)+1; const tok=el._token;
