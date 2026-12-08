@@ -463,7 +463,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 87, APP_BUILT = 'Dec 6 4:56 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 88, APP_BUILT = 'Dec 7 11:46 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -835,7 +835,7 @@ const LOCAL = (() => { let gen = 0;      // v87: after the app's server was revi
   const addPhotos = (o) => { if (o && typeof o === 'object') Object.keys(o).forEach(k => { const e = o[k]; if (Array.isArray(e) && e[0] > 0 && e[0] <= 99) pho.set(String(k), [Math.floor(e[0]), e[1] === 2 ? 2 : e[1] ? 1 : 0]); }); return pho.size; }; addPhotos(S.photos);
   return { has: (id) => (!!base && have.has(String(id))) || (!!pbase && pho.has(String(id))), url: (id) => (base && have.has(String(id))) ? base + String(id) + '.mp4' + (gen ? '?r=' + gen : '') : '', bump() { gen++; }, count: () => (base ? have.size : 0) + (pbase ? pho.size : 0),
     photo(id) { const e = pbase ? pho.get(String(id)) : null; if (!e) return null; const b = pbase + String(id) + '/'; return { images: Array.from({ length: e[0] }, (_, k) => b + two(k + 1) + '.jpg'), sound: e[1] === 2 ? b + 'sound.m4a' : e[1] ? b + 'sound.mp3' : '' }; },
-    add(ids) { (ids || []).forEach(i => have.add(String(i))); return have.size; }, addPhotos, drop(ids) { (ids || []).forEach(i => { have.delete(String(i)); pho.delete(String(i)); }); return have.size; } }; })();
+    add(ids) { (ids || []).forEach(i => have.add(String(i))); if (window.__hereSoon) window.__hereSoon(); return have.size; }, addPhotos, drop(ids) { (ids || []).forEach(i => { have.delete(String(i)); pho.delete(String(i)); }); return have.size; } }; })();
 function isGone(id) { if (LOCAL.has(id)) return false; const e = thumbCache[id]; return !!(e && e.gone && Date.now() - e.t < GONE_TTL); }
 
 /* ---- persistent caches (victor): IndexedDB instead of localStorage ----
@@ -2809,12 +2809,12 @@ const DIAG = (() => {
   function note(id, what, ms, kind) { const x = get(); x.log.push([Date.now(), String(id || '').slice(-6), what, ms == null ? '' : Math.round(ms), kind || '']); if (x.log.length > 250) x.log.splice(0, x.log.length - 250); dirty = true; }
   // one load = from handing the link to a player until its first picture
   function loadStart(v, id, kind, role) {
-    const ld = v._ld = { t0: performance.now(), id, kind, role, T: TOUCH.was(id), end: 0 }; v._dk = kind;
+    const ld = v._ld = { t0: performance.now(), id, kind, role, T: TOUCH.was(id), end: 0, far: kind === 'lo' && HERE.far(id) }; v._dk = kind;
     v.addEventListener('loadedmetadata', () => { if (v._ld === ld && !ld.mt) { ld.mt = performance.now() - ld.t0; push(K(kind).mt, ld.mt, 20); dirty = true; } }, { once: true });
     onFrame(v, () => { if (v._ld !== ld || ld.end) return; ld.end = 1; try { v.dispatchEvent(new Event('firstpicture')); } catch (e) {}
       if (role !== 'on screen' && _primeOff) return;      // not prepared ahead: the time would include the wait for the swipe
       const ms = performance.now() - ld.t0, k = K(kind); k.n++; push(ld.T ? k.msT : k.ms, ms, 40); push(k.last, 1, 8);
-      note(id, 'loaded (' + role + (ld.T ? ', warmed' : '') + (ld.mt ? ', header after ' + Math.round(ld.mt) + ' ms' : '') + ')', ms, kind); });
+      note(id, 'loaded (' + role + (ld.far ? ', from the Mac' : '') + (ld.T ? ', warmed' : '') + (ld.mt ? ', header after ' + Math.round(ld.mt) + ' ms' : '') + ')', ms, kind); });
   }
   function loadEnd(v, why) { const ld = v && v._ld; if (!ld || ld.end) return; ld.end = 1; const k = K(ld.kind); k.n++;
     if (why === 'err') { k.err++; if (navigator.onLine !== false) push(k.last, 0, 8); } else k.sw++;
@@ -3109,7 +3109,7 @@ function warmAhead() {
   if (_primeOff) { dropWarm(); return; }                 // its player goes back to the pool for the slides
   if (!document.getElementById('feed').classList.contains('open')) return;
   const want = [];
-  [2, 3].forEach(d => { const it = feedList[curIndex + d * _travel]; if (!it) return; const id = String(it.id), r = cacheGet(id); if (r && !r.images && !isGone(id)) want.push(id); });
+  [2, 3].forEach(d => { const it = feedList[curIndex + d * _travel]; if (!it) return; const id = String(it.id), r = cacheGet(id); if (r && !r.images && !isGone(id) && !HERE.far(id)) want.push(id); });      // v88: not one whose copy is on the Mac only
   // a player already holding a wanted video keeps it (after a swipe, the one three ahead is now two ahead); the others take the rest
   const n1 = feedList[curIndex + _travel], next = n1 ? String(n1.id) : null;      // and one that is now the next video waits for its slide to take it
   const free = WARMS.filter(w => want.indexOf(w.id) < 0 && w.id !== next);
@@ -3146,7 +3146,9 @@ function aheadNow() {
 }
 function aheadNow2() {
   const e = slotEls[String(_travel)];
-  if (e && !e.classList.contains('unavailable-slide') && !(e._vid && e._vidId === e.dataset.id) && cacheGet(e.dataset.id)) mountSlot(e, false);
+  // v88: a next video coming from the Mac waits while the one on screen, also from the Mac, has no picture yet (syncSlots brings it then)
+  const c = slotEls['0'], cl = c && c._vid && c._vid._ld, hold = !!(e && c && HERE.far(e.dataset.id) && HERE.far(c.dataset.id) && (c._vidId !== c.dataset.id || (cl && !cl.end)));
+  if (e && !hold && !e.classList.contains('unavailable-slide') && !(e._vid && e._vidId === e.dataset.id) && cacheGet(e.dataset.id)) mountSlot(e, false);
   warmAhead(); touchAhead();
 }
 function takeWarm(id) { const w = warmOf(id); if (!w) return null; const v = w.v; w.v = null; w.id = null; try { v.pause(); if (v.currentTime > 0.4) v.currentTime = 0; } catch (e) {} return v; }
@@ -3182,7 +3184,7 @@ function newVideo(){
     } });
   v.addEventListener('error',()=>{
     DIAG.loadEnd(v, 'err'); if (v._url && navigator.onLine !== false) _deadLink.add(v._url);
-    if (v._url && LOCALFIX.is(v._url)) LOCALFIX.failed();      // v87: a copy on the phone would not load: is the app's server still answering?
+    if (v._url && LOCALFIX.is(v._url)) LOCALFIX.failed(v._url);      // v87: a copy on the phone would not load: is the app's server still answering?
     { const w = WARMS.find(x => x.v === v); if (w) { w.id = null; return; } }
     const el=slideOf(); if(!el) return; el._state=undefined;
     // v30/v32: TikTok's other link first; when both have failed the resolver is asked (the listed links are kept
@@ -3512,12 +3514,17 @@ function syncSlots(){
   if(cur && !(_earlyDir && dragging && cur._earlyMuted)) mountSlot(cur, true);
   // v32: the video on screen has the connection and the decoder to itself until its first picture (0.9 s at
   // most); then the neighbour in the direction of travel, the other one, and the video two ahead.
-  const rest = () => { if (slotEls['0'] !== cur || !document.getElementById('feed').classList.contains('open')) return;
-    [String(_travel), String(-_travel)].forEach(k=>{ if(slotEls[k]) mountSlot(slotEls[k], false); }); warmAhead(); touchAhead(); };
+  const rest = (farToo) => { if (slotEls['0'] !== cur || !document.getElementById('feed').classList.contains('open')) return;
+    // v88: a neighbour whose copy is on the Mac only waits for `farToo`; the one behind is not loaded afresh from the Mac at all (one it already holds stays)
+    [String(_travel), String(-_travel)].forEach((k, n)=>{ const e = slotEls[k]; if (!e) return; const far = HERE.far(e.dataset.id) && e._vidId !== e.dataset.id;
+      if (far && (n === 1 || !farToo)) return; mountSlot(e, false); }); warmAhead(); touchAhead(); };
   const cv = cur && cur._vid, id0 = cur && cur.dataset.id;
   const loading = !!cv && !cur.classList.contains('unavailable-slide') && !!cacheGet(id0) && (cur._vidId !== id0 || !!(cv._ld && !cv._ld.end));   // it has a link and its first picture is still to come
   // v37: no longer waits for its first picture (v35 did; see aheadNow), only 150 ms, so the video on screen is asked for first
-  if (loading) setTimeout(rest, 150); else rest();
+  // v88: a video coming from the Mac has the Wi-Fi to itself until its first picture (2.5 s at most); videos on the phone are prepared meanwhile as always
+  if (loading && HERE.far(id0)) { const t0 = performance.now(); setTimeout(() => rest(false), 150);
+    const wait = () => { if (slotEls['0'] !== cur) return; const v = cur._vid; if (v && v._ld && !v._ld.end && performance.now() - t0 < 2500) setTimeout(wait, 120); else rest(true); }; setTimeout(wait, 270); }
+  else if (loading) setTimeout(() => rest(true), 150); else rest(true);
   const keep = new Set();
   if(cur) keep.add(cur.dataset.id);
   ['-1','1'].forEach(k=>{ if(slotEls[k]) keep.add(slotEls[k].dataset.id); });
@@ -4187,16 +4194,39 @@ window.addEventListener('resize', () => {
    posted to a free relay (ntfy.sh) under a topic name also derived from that code. The relay sees only ciphertext; it
    keeps messages 12 h; the Mac pulls and decrypts them (_dev/tools/diag_pull.js). Without the library code nothing is
    sent. Under test the relay is the test's own server (window.__diagRelay) and never ntfy.sh. */
+/* v88 (Ian, Dec 7 2026: 'had some problems last night with poor/slow/maybe freezy scroll performance ... needs to be reliably
+   good. not sure if it was symptom of yet-not loaded vids or something else'). It was the videos whose copy is not on
+   the phone yet. His phone's record (Dec 7, 1:42 AM): such videos took 0.4-1.7 s to their header and 1-3.4 s (once 10.9 s)
+   to a picture, 5 of 13 swipes landed on a video not loaded yet; the same evening, on videos that ARE on the phone,
+   92 swipes, none slow. Measured on the phone at 1:23 AM: a video passed along from the Mac over Wi-Fi shows its first
+   picture after ~0.7 s when it loads alone, but with four loading at once two had no picture after 3 s (iOS pulls each
+   whole file as fast as it can, and the feed prepares up to five videos). So for a video whose copy is on the Mac only:
+   it loads with at most one other (the next one in the direction of travel), which starts only once the video on screen
+   has its picture (2.5 s at most); the players two and three ahead and the one behind are left alone. Videos on the
+   phone are prepared exactly as before. Which copies are on the phone: the app's list at start, asked again (op 'ids')
+   when copies arrive and when the app comes back. The lasting fix is native app 0.9.11, which goes on fetching copies
+   while the app is not in front. */
+const HERE = (() => { const S = window.__FAVSHELL__ || {}; let set = (S.platform === 'ios-shell' || S.hereKnown) && Array.isArray(S.videos) ? new Set(S.videos.map(String)) : null, t = null, asks = 0;
+  const can = () => !!set && !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.favshell);
+  function refresh() { if (!can()) return; asks++;
+    try { Promise.resolve(window.webkit.messageHandlers.favshell.postMessage({ op: 'ids' })).then(l => { if (Array.isArray(l)) set = new Set(l.map(String)); }).catch(() => {}); } catch (e) {} }
+  function soon() { if (!can()) return; clearTimeout(t); t = setTimeout(refresh, 1500); }
+  window.__hereSoon = soon; document.addEventListener('visibilitychange', () => { if (!document.hidden) soon(); }); setTimeout(refresh, 2500);
+  // a copy exists, but on the Mac, not on this phone (not known -> false: everything as before)
+  const far = (id) => !!set && !window.__noFar && !!LOCAL.url(id) && !set.has(String(id));
+  return { far, refresh, soon, get n() { return set ? set.size : -1; }, get asks() { return asks; } }; })();
 /* v87 (Dec 6 2026). Found on Ian's phone at 4:45 PM: after the native app had been in the background for 2.5 h, EVERY copy
    on the phone failed to load (refused in ~6 ms; the app's loopback server had lost its socket without noticing), each
    address was marked dead for the session, and the feed played from live links instead (slow) until the app was restarted.
    Native app 0.9.10 checks its server whenever it comes to the front and revives it. This is the page's half: when a
    copy fails to load the app is asked to check (at most every 3 s); if it had to revive the server, or says on its own
    that it did, the copies' addresses are no longer treated as dead. A copy that is really missing stays marked. */
-const LOCALFIX = (() => { const base = (window.__FAVSHELL__ && typeof window.__FAVSHELL__.videoBase === 'string') ? window.__FAVSHELL__.videoBase : ''; let last = 0, n = 0, asked = 0, back = 0;
+const LOCALFIX = (() => { const base = (window.__FAVSHELL__ && typeof window.__FAVSHELL__.videoBase === 'string') ? window.__FAVSHELL__.videoBase : ''; let last = 0, n = 0, asked = 0, back = 0, backAt = 0;
   const is = (u) => !!base && typeof u === 'string' && u.indexOf(base) === 0;
-  function clear(why) { let k = 0; for (const u of Array.from(_deadLink)) if (is(u)) { _deadLink.delete(u); k++; } back++; LOCAL.bump(); DIAG.note('', 'the copies on the phone answer again (' + why + '), ' + k + ' given another chance'); return k; }
-  function failed() { n++; const now = Date.now(); if (now - last < 3000) return; last = now;
+  const sweep = () => { let k = 0; for (const u of Array.from(_deadLink)) if (is(u)) { _deadLink.delete(u); k++; } return k; };
+  // (a copy whose failure only comes in just after the revival failed against the dead server too: swept once more, and unmarked on arrival for 5 s)
+  function clear(why) { const k = sweep(); back++; backAt = Date.now(); setTimeout(sweep, 1500); LOCAL.bump(); DIAG.note('', 'the copies on the phone answer again (' + why + '), ' + k + ' given another chance'); return k; }
+  function failed(u) { n++; const now = Date.now(); if (u && now - backAt < 5000) { _deadLink.delete(u); return; } if (now - last < 3000) return; last = now;
     try { if (!window.__FAVSHELL__.httpCheck) return; asked++;
       Promise.resolve(window.webkit.messageHandlers.favshell.postMessage({ op: 'http-check' })).then(r => { if (r && r.ok && r.revived) clear('asked'); }).catch(() => {}); } catch (e) {} }
   window.__favCopiesBack = (why) => clear(String(why || 'app'));
