@@ -463,7 +463,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 89, APP_BUILT = 'Dec 8 12:22 AM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 90, APP_BUILT = 'Dec 10 5:01 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -2875,6 +2875,7 @@ let _pickN = 0;
 // Not registered under the Mac tests unless a test asks for it (window.__swTest), so the older tests keep testing v46.
 const STARTS = (() => {
   const have = new Set(); let on = false; const swipes = [];
+  let pageInfo = null, pageNoted = false;
   // v56: Ian's Nov 30 use: one video's start was asked for 7 times in 40 s, each refused with 404 (the link is dead). A
   // refused link (4xx) is not asked for again this session, any other failure at most twice; the player's own links still apply.
   const failN = new Map();
@@ -2887,13 +2888,15 @@ const STARTS = (() => {
   if (sw && !window.__noSW && (!window.__officialBase || window.__swTest)) {
     sw.addEventListener('message', (e) => { const d = e.data || {};
       if (d.op === 'list') { have.clear(); (d.ids || []).forEach(id => have.add(String(id))); on = true; }
+      else if (d.op === 'page') { pageInfo = { kept: d.kept, last: d.last || null };                                   // v90: the worker keeps the newest copy of this page (see sw.js)
+        if (!pageNoted && d.last && d.last.from === 'kept' && Date.now() - d.last.at < 60000) { pageNoted = true; DIAG.note('', "the app's page came from the copy kept on this phone (v" + d.last.v + '): ' + d.last.why); } }
       else if (d.op === 'dropped') have.delete(String(d.id));             // v52: the oldest start was removed (cap)
       else if (d.op === 'stored') { have.add(String(d.id)); fillGot(String(d.id), true, d); }   // not logged: up to 10 per swipe would crowd out the rest
       else if (d.op === 'tail') { if (d.err) DIAG.note(d.id, 'rest of the video failed after ' + d.ms + ' ms: ' + d.err, null, 'st');                          // v67: how long the rest took to start arriving
         else if (d.ms > 400 || d.waited > 100) DIAG.note(d.id, 'rest of the video: first bytes after ' + d.ms + ' ms' + (d.waited > 100 ? ' (' + d.waited + ' ms of it queued)' : '') + ', ' + d.busy + ' others downloading, ' + d.via, d.ms, 'st'); }
       else if (d.op === 'failed') { const id = String(d.id), n = (failN.get(id) || 0) + 1; failN.set(id, /status 4\d\d/.test(d.err || '') ? 9 : n);
         if (!fillGot(id, false, d)) DIAG.note(d.id, 'storing its start failed: ' + d.err + (failN.get(id) >= 2 ? ' (not asked again this session)' : ''), null, 'st'); } });
-    const ask = () => { if (sw.controller) sw.controller.postMessage({ op: 'list' }); setTimeout(fillAuto, 4000); };
+    const ask = () => { if (sw.controller) { sw.controller.postMessage({ op: 'list' }); sw.controller.postMessage({ op: 'page', v: APP_VERSION }); } setTimeout(fillAuto, 4000); };
     // v68 (iPhone, Dec 4: after the update to v67, which brought a new worker, the app reported 0 stored starts until it was
     // reloaded): the list was asked for once, from the old worker as it was being replaced, and never came. Now it is asked
     // for again whenever the worker changes, and every 3 s until it has come.
@@ -2962,7 +2965,7 @@ const STARTS = (() => {
   // the setting is on: carry on whenever the app is open (not during a silent test or while lent: the Mac starts it there)
   function fillAuto() { if (fillWanted() && ok() && !window.__hush && !(fill && !fill.done)) fillStart({}); }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(fillAuto, 3000); });
-  return { url, prepare, focus, ok, forget, setShare: (x) => { share = !!x; }, sharing: () => share, has: (id) => have.has(String(id)), count: () => have.size, mode: () => mode,
+  return { page: () => pageInfo, url, prepare, focus, ok, forget, setShare: (x) => { share = !!x; }, sharing: () => share, has: (id) => have.has(String(id)), count: () => have.size, mode: () => mode,
     lab(o) { if (ok()) sw.controller.postMessage({ op: 'lab', hold: o && o.hold, shape: o && o.shape }); },      // v69: phone tests only
     fill: { start: fillStart, stop: (why) => fillEnd(why || 'stopped'), info: fillInfo, wanted: fillWanted, auto: fillAuto,
       want(x) { try { if (x) localStorage.setItem('starts-all', '1'); else localStorage.removeItem('starts-all'); } catch (e) {} if (x) fillAuto(); else fillEnd('switched off'); },

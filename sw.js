@@ -6,7 +6,7 @@
 // TikTok's video server lets pages read the bytes (Access-Control-Allow-Origin: *) but hides Content-Range, so the total
 // size comes from Content-Length of a request without a range, and Content-Range is written here.
 // Older releases never ask for v?… addresses, so going back to one is harmless while this worker stays installed.
-const VERSION = 'sw-69';
+const VERSION = 'sw-90';
 // v53: a start can be smaller than 1 MB (`head` per item: a resting grid's tiles get 640 KB in 'few' mode (v54; v53: 384 KB), enough for the
 // first picture and a few seconds); the rest of a video is then fetched from wherever its stored part ends.
 // v49 (v47 froze ~6 s in on Ian's phone, Nov 21 night: the rest of a video was asked for only when the player ran out of
@@ -24,7 +24,7 @@ const TAIL = 3 * 1048576, tails = new Map();                     // id -> { star
 const LANES = 10;                                                 // v50: 5 at once (v49: 2 could not keep up with quick flicking at night; the phone loads several at once barely slower, Nov 21)
 const keyOf = (id) => new Request(self.registration.scope + '__start/' + encodeURIComponent(id));
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('activate', (e) => { e.waitUntil(self.clients.claim()); pageSeed(0); });      // v90: the page is kept as soon as this worker takes over (not waited for)
 
 async function stored(id) {
   if (mem.has(id) && meta.has(id)) return { buf: mem.get(id), ...meta.get(id) };
@@ -95,6 +95,8 @@ self.addEventListener('message', (e) => {
     try { if (await hasStart(id)) tell({ op: 'stored', id, ms: 0, fill: 1 }); else { const x = await fetchStart(id, u, head); tell({ op: 'stored', id, ms: x.ms, total: x.total, bytes: x.bytes, fill: 1 }); } }
     catch (err) { tell({ op: 'failed', id, err: String(err).slice(0, 80), fill: 1 }); } })))
   else if (d.op === 'lab') { labHold = Math.max(0, Math.min(8000, +d.hold || 0)); shape = d.shape === 'one' || d.shape === 'overlap' ? d.shape : ''; }
+  else if (d.op === 'page') { const src = e.source, last = pageLast;                                                                             // v90: the page asks how it was answered, and has a copy of itself kept if none is
+    e.waitUntil(pageSeed(+d.v || 0).then(() => pageKept(false)).then(k => src && src.postMessage({ op: 'page', kept: k ? k.v : 0, last, version: VERSION })).catch(() => {})); }
   else if (d.op === 'list') storedIds().then(ids => e.source && e.source.postMessage({ op: 'list', ids, version: VERSION }));
   else if (d.op === 'forget') caches.open(CACHE).then(c => Promise.all((d.ids || []).map(id => { mem.delete(id); meta.delete(id); return c.delete(keyOf(id)); }))).then(() => { nStored = -1; return storedIds(); }).then(ids => e.source && e.source.postMessage({ op: 'list', ids, version: VERSION }));   // v58: phone tests that must start cold
   else if (d.op === 'clear') caches.delete(CACHE).then(() => { mem.clear(); meta.clear(); nStored = -1; e.source && e.source.postMessage({ op: 'list', ids: [], version: VERSION }); });
@@ -197,9 +199,55 @@ async function fromNet(u, final, a, b, total) {
   const len = +(r.headers.get('content-length') || (b - a + 1));
   return new Response(r.body, { status: 206, headers: hdr(a, a + len - 1, total) });
 }
+// v90 (Dec 10 2026): THE APP'S OWN PAGE. Ian's phone logged 'app opened, v74' just before 'app opened, v89' on four
+// returns to the native app (Dec 7 twice, Dec 9, Dec 10). WebKit's own cache still holds the FIRST copy of the page it
+// ever fetched (v74 on the phone; v65, of Dec 4, in the simulator's cache folder; why the record is never replaced is
+// not known), and when iOS has dropped the page in the background the app is restored from that copy without asking the
+// site. With a connection the old page updates itself half a second later; without one it would stay, and a fresh
+// start without a connection has no page at all, although every video is on the phone.
+// So this worker now answers for the page (the scope's own address and index.html, any query). It asks the site, past
+// every cache, and keeps the newest copy it has ever received (cache 'page-v1'). The kept copy is the answer when the
+// site does not answer within PAGEWAIT, fails, answers with something that is not the app (a Wi-Fi sign-in page) or
+// with an older version. Nothing kept yet: the site's answer, as before. Any error in here: the request goes on untouched.
+const PAGES = 'page-v1', PAGEWAIT = 1500;
+const SCOPEPATH = new URL(self.registration.scope).pathname;
+const pageKey = () => new Request(self.registration.scope + '__page');
+const html = (buf) => new Response(buf, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+let pageLast = null;                                              // how the latest page request was answered (the page asks: op 'page')
+async function pageKept(body) {
+  const c = await caches.open(PAGES), r = await c.match(pageKey()); if (!r) return null;
+  return { v: +r.headers.get('x-v') || 0, at: +r.headers.get('x-at') || 0, buf: body ? await r.arrayBuffer() : null };
+}
+async function pageFromSite(u) {                                  // the site's copy; kept when it is the app and newer than the kept one
+  const r = await fetch(u, { cache: 'no-store', credentials: 'same-origin' });
+  if (!r.ok) throw new Error('it answered with status ' + r.status);
+  const buf = await r.arrayBuffer(), m = /APP_VERSION = (\d+)/.exec(new TextDecoder().decode(buf)), v = m ? +m[1] : 0;
+  if (!v) throw new Error('what answered was not the app');
+  const k = await pageKept(false);
+  if (!k || v > k.v) { const c = await caches.open(PAGES);
+    await c.put(pageKey(), new Response(buf.slice(0), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'x-v': String(v), 'x-at': String(Date.now()) } })); }
+  return { v, buf };
+}
+let seeding = null;                                               // keep a copy now if none (or an older one than the page that asks) is kept; one request at a time
+function pageSeed(v) { return seeding || (seeding = pageKept(false).then(k => (k && k.v >= v) ? null : pageFromSite(self.registration.scope)).catch(() => null).then(() => { seeding = null; })); }
+async function page(e) {
+  const t0 = Date.now(), ms = () => Date.now() - t0;
+  let kept = null; try { kept = await pageKept(true); } catch (x) {}
+  const site = pageFromSite(e.request.url);
+  if (!kept) { const s = await site; pageLast = { from: 'site', v: s.v, ms: ms(), at: Date.now() }; return html(s.buf); }
+  e.waitUntil(site.catch(() => {}));                              // a late answer is still kept
+  let timer; const late = new Promise(r => { timer = setTimeout(() => r(null), PAGEWAIT); });
+  const got = await Promise.race([site.then(s => s, (x) => ({ err: String((x && x.message) || x).slice(0, 80) })), late]); clearTimeout(timer);
+  const why = !got ? 'the site did not answer within ' + PAGEWAIT + ' ms' : got.err ? (/^(it|what) /.test(got.err) ? got.err : 'the site could not be reached (' + got.err + ')') : got.v < kept.v ? 'the site answered with the older v' + got.v : '';
+  if (why) { pageLast = { from: 'kept', v: kept.v, why, ms: ms(), at: Date.now() }; return html(kept.buf); }
+  pageLast = { from: 'site', v: got.v, ms: ms(), at: Date.now() }; return html(got.buf);
+}
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (url.origin !== self.location.origin || url.pathname !== new URL('v', self.registration.scope).pathname) return;   // not ours: untouched
+  if (url.origin !== self.location.origin) return;                  // not ours: untouched
+  if (e.request.mode === 'navigate' && e.request.method === 'GET' && (url.pathname === SCOPEPATH || url.pathname === SCOPEPATH + 'index.html')) {
+    e.respondWith(page(e).catch(() => fetch(e.request))); return; }
+  if (url.pathname !== new URL('v', self.registration.scope).pathname) return;   // not ours: untouched
   const id = url.searchParams.get('id') || '', u = url.searchParams.get('u') || '';
   const m = /bytes=(\d+)-(\d*)/.exec(e.request.headers.get('range') || '');
   e.respondWith((async () => {
