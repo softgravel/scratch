@@ -463,7 +463,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 90, APP_BUILT = 'Dec 10 5:01 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 91, APP_BUILT = 'Dec 16 9:15 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -814,11 +814,14 @@ function handleIncomingAdd() {
    THUMBNAILS
    A failed fetch must NEVER permanently brand a video unavailable:
    TikTok rate-limits, and its thumbnail URLs expire between sessions.
-   Only an explicit "this video is gone" response is treated as final,
-   and even that is re-checked after a day.
+   Only an explicit "this video is gone" response is treated as final.
+   v91: such a verdict stands until something disproves it (a tap on the video, a newer
+   link list that has links for it, a whole copy). Until v90 it lapsed after 7 days and
+   was meant to be renewed by the next link list; when the lists stopped being renewed
+   (TikTok refusing the Mac's lookups, Dec 2026) every deleted video came back into the
+   feeds as a slide that never starts.
    ============================================================ */
 const THUMB_TTL   = 6 * 60 * 60 * 1000;   // fallback lifetime for a cover URL whose own expiry can't be read
-const GONE_TTL    = 7 * 24 * 60 * 60 * 1000;  // v2: re-check "gone" verdicts after a week (a tap re-checks at once)
 const MAX_INFLIGHT = 3;                   // thumbnails come from the ~1/s resolver, so keep only a few queued there
 // v2: cover links carry their own expiry (x-expires, about 24 h, measured Nov 14 2026).
 function coverExpiry(u) {
@@ -836,7 +839,7 @@ const LOCAL = (() => { let gen = 0;      // v87: after the app's server was revi
   return { has: (id) => (!!base && have.has(String(id))) || (!!pbase && pho.has(String(id))), url: (id) => (base && have.has(String(id))) ? base + String(id) + '.mp4' + (gen ? '?r=' + gen : '') : '', bump() { gen++; }, count: () => (base ? have.size : 0) + (pbase ? pho.size : 0),
     photo(id) { const e = pbase ? pho.get(String(id)) : null; if (!e) return null; const b = pbase + String(id) + '/'; return { images: Array.from({ length: e[0] }, (_, k) => b + two(k + 1) + '.jpg'), sound: e[1] === 2 ? b + 'sound.m4a' : e[1] ? b + 'sound.mp3' : '' }; },
     add(ids) { (ids || []).forEach(i => have.add(String(i))); if (window.__hereSoon) window.__hereSoon(); return have.size; }, addPhotos, drop(ids) { (ids || []).forEach(i => { have.delete(String(i)); pho.delete(String(i)); }); return have.size; } }; })();
-function isGone(id) { if (LOCAL.has(id)) return false; const e = thumbCache[id]; return !!(e && e.gone && Date.now() - e.t < GONE_TTL); }
+function isGone(id) { if (LOCAL.has(id)) return false; const e = thumbCache[id]; return !!(e && e.gone); }      // v91: no time limit (see THUMBNAILS above)
 
 /* ---- persistent caches (victor): IndexedDB instead of localStorage ----
    localStorage is capped at ~5 MB per site and the caption index alone outgrows
@@ -1011,7 +1014,7 @@ let backoffUntil = 0;
 function cachedThumb(id) {
   const e = thumbCache[id];
   if (!e) return null;
-  if (e.gone) return (Date.now() - e.t < GONE_TTL) ? { gone: true } : null;
+  if (e.gone) return { gone: true };
   if (Date.now() > (e.x ? e.x - 300000 : e.t + THUMB_TTL)) return null;      // stale URL, refetch
   return { url: e.u };
 }
@@ -3836,7 +3839,9 @@ async function importLinks(blob) {
   await thumbReady;
   (j.items || []).forEach(r => {
     const id = String(r[0]), v19 = r[1] || '', redir = r[2] || '';
-    if (r[3]) { if (!isGone(id)) { thumbCache[id] = { gone: true, t: made }; gone++; } return; }
+    if (r[3]) {                                          // v91: not when this phone's resolver has answered for it since the list was made
+      const own = _rvMem.get(id); if (!isGone(id) && !(own && own.src !== 'tt' && own.ts > made && rvFresh(own))) { thumbCache[id] = { gone: true, t: made }; gone++; } return; }
+    { const g = thumbCache[id]; if (g && g.gone && made >= g.t && (v19 || redir || (Array.isArray(r[5]) && r[5].length))) delete thumbCache[id]; }      // v91: a list newer than the verdict has links for it: it is back
     if (Array.isArray(r[5]) && r[5].length) {            // v32: a photo post: its pictures (48 h) and, when TikTok names a lasting one, its sound
       const x = coverExpiry(r[5][0]), was = _rvMem.get(id); if (!x) { stale++; return; }
       if (was && rvFresh(was) && (was.src !== 'tt' ? !!was.images : (was.ts >= made && !!was.images && was.images[0] === r[5][0]))) return;      // a fresh resolver entry (it has the sound), or this list already
