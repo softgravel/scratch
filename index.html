@@ -463,7 +463,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 91, APP_BUILT = 'Dec 16 9:15 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 92, APP_BUILT = 'Dec 23 6:10 PM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -535,7 +535,7 @@ async function boot() {
     if (x && typeof x === 'object') { X = x; normX(); try { localStorage.setItem('gallery-x', sx.json); } catch (e) {} } } } catch (e) {}
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
   const fresh = !state || state.version !== DATA_VERSION || !state.hydrated;
-  if (!fresh) { handleIncomingAdd(); renderHome(); resumeAfterUpdate(); return; }
+  if (!fresh) { handleIncomingAdd(); renderHome(); if (!resumeFromShell()) resumeAfterUpdate(); return; }
   document.getElementById('allCount').textContent = 'Loading…';
   try {
     const raw = await (await fetch('favorites.json')).json();
@@ -564,6 +564,7 @@ async function boot() {
   handleIncomingAdd();
   renderHome();
   startHarvest();   // begin filling search metadata for the whole library
+  resumeFromShell();
 }
 
 // v4: an automatic update reloads the page; put the grid back where it was.
@@ -1575,6 +1576,63 @@ document.getElementById('dateJumpBtn').onclick = () =>
    "racing / stuck between videos" bugs cannot occur. Only 3 videos are ever in
    the DOM regardless of library size.
    ============================================================ */
+/* v92 (Dec 23 2026, report: scrolling froze on one video, noticed after a back swipe). The phone's own log of that
+   minute: two swipes handled normally, then a touch that reached the page 10.7 s after the finger and nine queued swipes
+   handled within 170 ms: the page itself had stopped running, a few seconds after the app came back from a long time in
+   the background. The swipe code was not locked (smaller cases before: 0.7 s right after a back swipe; 13.5 s).
+   Nothing in the page can run while it is held up, so:
+   (a) the native app (0.9.16+, __FAVSHELL__.pageWatch) asks the page for an answer twice a second and, when a feed is open
+       and no answer has come for 3 s, restarts the page; PLACE tells it where the feed is, and the new page opens on the
+       same video at the same moment (resumeFromShell);
+   (b) CRUMB leaves a short trail of what the page was about to do (in the page, and handed to the app as it happens, so
+       the trail survives a page that never answers again): the next such stop says which step it was in;
+   (c) a swipe that fails half-way can no longer leave the feed refusing touches (slideTo, pointerdown), and script errors
+       are written to the log. */
+function shellWatch() { const s = window.__FAVSHELL__; return !!(s && s.pageWatch && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.favshell); }
+function shellSay(m) { try { const p = window.webkit.messageHandlers.favshell.postMessage(m); if (p && p.catch) p.catch(() => {}); } catch (e) {} }
+const _crumbs = [];
+function CRUMB(t) { _crumbs.push([performance.now(), t]); if (_crumbs.length > 14) _crumbs.shift(); if (shellWatch()) shellSay({ op: 'crumb', t: String(t) }); }
+function crumbTrail(n) { const now = performance.now(); return _crumbs.slice(-(n || 5)).map(c => c[1] + ' ' + Math.round(now - c[0]) + ' ms before').join(', '); }
+let _placeList = null, _placeLen = -1, _placeA = 0, _placeB = 0, _placeMode = '';
+function PLACE(closed) {
+  if (!shellWatch()) return;
+  try {
+    if (closed || curIndex < 0 || !feedList.length || !document.getElementById('feed').classList.contains('open')) { _placeList = null; shellSay({ op: 'place', closed: true }); return; }
+    const el = slotEls['0'], v = el && el._vid, t = (v && el._vidId === el.dataset.id && v.currentTime > 0.3) ? v.currentTime : 0;
+    const m = { op: 'place', i: curIndex, t: t, sound: !desiredMuted && audioUnlocked, at: Date.now() };
+    if (_placeList !== feedList || _placeLen !== feedList.length || _placeMode !== feedMode || curIndex < _placeA + 5 && _placeA > 0 || curIndex > _placeB - 6 && _placeB < feedList.length) {
+      _placeList = feedList; _placeLen = feedList.length; _placeMode = feedMode;
+      _placeA = Math.max(0, curIndex - 150); _placeB = Math.min(feedList.length, curIndex + 250);
+      m.ids = feedList.slice(_placeA, _placeB).map(i => String(i.id)); m.off = _placeA; m.label = feedLabel; m.mode = feedMode;
+    }
+    shellSay(m);
+  } catch (e) {}
+}
+setInterval(() => { if (curIndex >= 0 && !document.hidden) PLACE(); }, 2000);
+// The page was restarted by the app while a feed was open (it had stopped answering): open the same feed on the same video.
+function resumeFromShell() {
+  const r = window.__FAV_RESUME__; window.__FAV_RESUME__ = null;
+  try {
+    if (!r || !Array.isArray(r.ids) || !r.ids.length || !(Math.abs(Date.now() - r.killedAt) < 30000) || r.mode === 'preview') return false;
+    const want = String(r.ids[(r.i | 0) - (r.off | 0)] || '');
+    if (r.sound) primeAudioOnGesture();                      // inside the app sound needs no tap
+    if (r.mode === 'shuffle') {
+      const sess = SH[SH.mode], k = sess.served.map(String).indexOf(want); if (k >= 0) sess.pos = k;
+      openShuffle();
+    } else {
+      const byId = new Map(state.items.map(i => [String(i.id), i]));
+      const list = r.ids.map(id => byId.get(String(id))).filter(i => i && i.category !== DELETED); if (!list.length) return false;
+      openFeed(list, r.label || 'Videos', Math.max(0, list.findIndex(i => String(i.id) === want)));
+    }
+    if (want && r.t > 0.5) resumeAt.set(want, r.t);
+    DIAG.note(want, 'back on the same video after the page was restarted');
+    return true;
+  } catch (e) { return false; }
+}
+let _errNotes = 0, _errAt = 0;
+function errNote(where, e) { const now = Date.now(); if (_errNotes >= 30 || now - _errAt < 400) return; _errNotes++; _errAt = now;
+  try { DIAG.note(curIndex >= 0 && feedList[curIndex] ? feedList[curIndex].id : '', 'script error (' + where + '): ' + String((e && e.message) || e).slice(0, 140)); } catch (x) {} }
+window.addEventListener('error', (e) => { if (e && e.message) errNote(((e.filename || '').split('/').pop() || 'page') + ':' + (e.lineno || 0), e.message); });
 const stage = document.getElementById('stage');
 const track = document.getElementById('track');
 let feedList = [], feedLabel = '';
@@ -1639,6 +1697,7 @@ function openFeed(list, label, startIndex) {
   // promptly — only a short settle, unlike the longer dwell used for swipes.
   scheduleCurrentPlayer(0);   // v4: no built-in wait before the tapped video starts loading
   FFAUX.soon(slotEls['0']);
+  CRUMB('feed opened'); setTimeout(PLACE, 0);      // (after the caller has set the feed's kind)
 }
 
 function closeFeed() {
@@ -1652,6 +1711,7 @@ function closeFeed() {
   curIndex = -1;
   if (feedMode === 'shuffle') saveSH(true);
   feedMode = 'list'; paintShuffleBar(); paintPreviewBar();
+  CRUMB('feed closed'); PLACE(true);
 }
 document.getElementById('feedBack').onclick = () => { const toHome = feedMode === 'shuffle' || feedLabel === LINK_LABEL || feedLabel === FRESH_LABEL || !gridLabel; closeFeed(); if (toHome) renderHome(); else openGrid(gridList, gridLabel, true); };
 /* ---- v79: watch a video from a link WITHOUT adding it (the native app hands one over: favorites-open://watch?url=…,
@@ -1854,6 +1914,7 @@ function commitAdvance(dir) {
   const newIndex = curIndex + dir;
   if (newIndex < 0 || newIndex >= feedList.length) { setTrack(0, true); return; }
   STARTS.swiped();                                                                 // v53: quick swiping looks further ahead
+  CRUMB(dir === 1 ? 'turn forward start' : 'turn back start');
   if (slotEls['0']) pauseSlide(slotEls['0']);
 
   const old = { '-1': slotEls['-1'], '0': slotEls['0'], '1': slotEls['1'] };
@@ -1894,6 +1955,7 @@ function commitAdvance(dir) {
   if (feedMode === 'shuffle') shuffleMoved();          // (tops the list up first, so the videos ahead exist)
   aheadNow();
   scheduleCurrentPlayer(DWELL_MS);
+  CRUMB('turn end'); PLACE();
 }
 
 function promoteCurrent() {
@@ -2002,7 +2064,7 @@ function overlayTap(t) {
 }
 stage.addEventListener('pointerdown', (e) => {
   if (animating && _animDone) _animDone();
-  if (animating) return;
+  if (animating) { animating = false; errNote('touch', 'a slide had not ended: cleared'); setTrack(0, false); }      // v92: was `return`, which refused every touch from then on
   dragging = true; dragMoved = false; dragStartEl = e.target;
   dragStartY = e.clientY; dragDY = 0; dragStartT = Date.now();
   dragVel = 0; lastMoveY = e.clientY; lastMoveT = performance.now();
@@ -2059,6 +2121,7 @@ function earlyStart(dir) {
   const inc = slotEls[String(dir)]; if (!inc || !inc._vid || inc._vidId !== inc.dataset.id || inc.classList.contains('unavailable-slide')) return;
   if (soundMode() === 'ready' && soundWanted() && inc._vid.paused && !inc._vid.muted) return;      // v76: its sound is on and it waits at its first picture: it starts at the lift
   const loud = soundMode() === 'both' && soundWanted() && inc._vid.paused && !inc._vid.muted;      // v76 'both': started as it is, with its sound
+  CRUMB(dir === 1 ? 'drag starts next' : 'drag starts previous');
   const v = inc._vid; inc._earlyPos = v.currentTime; inc._wantPlay = true; _earlyDir = dir;
   // Same muted start as v22 (its sound comes on at its first frame, still during the drag: turning
   // the sound on later, at the lift, stalled the picture ~0.15 s in WebKit); the video being left
@@ -2103,7 +2166,7 @@ function playWithSound(el, v, gesture) {
   if (desiredMuted || !audioUnlocked) { el._deferUnmute = 0; v.muted = true; const p = v.play(); if (p) p.catch(()=>{}); return; }
   const refused = () => setTimeout(() => {        // if the phone refuses sound it pauses the video: play muted rather than sit frozen
     if (el._vid === v && el._wantPlay && v.paused && el.dataset.userPaused !== 'true') { DIAG.note(el.dataset.id, 'sound refused by the phone: playing muted'); v.muted = true; const q = v.play(); if (q) q.catch(()=>{}); } }, 400);
-  if (gesture) { el._deferUnmute = 0; el._unmuteAt = Date.now(); v.muted = false; if (v.paused) { const p = v.play(); if (p) p.catch(()=>{}); } refused(); return; }   // v36: inside the gesture
+  if (gesture) { CRUMB('sound on start'); el._deferUnmute = 0; el._unmuteAt = Date.now(); v.muted = false; if (v.paused) { const p = v.play(); if (p) p.catch(()=>{}); } refused(); CRUMB('sound on end'); return; }   // v36: inside the gesture
   if (!v.paused) { if (!el._deferUnmute && v.muted) { el._unmuteAt = Date.now(); v.muted = false; refused(); } return; }   // already moving
   v.muted = true; const tok = el._deferUnmute = (el._deferUnmute || 0) + 1;
   const p = v.play(); if (p) p.catch(()=>{});
@@ -2122,9 +2185,14 @@ function slideTo(dir) {
   const remaining = Math.max(0, H - Math.abs(dragDY));
   const ms = Math.round(Math.max(130, Math.min(260, remaining / Math.max(Math.abs(dragVel), 2.4))));
   animating = true;
-  startIncoming(dir);
+  CRUMB(dir === 1 ? 'lift forward start' : 'lift back start');
+  // v92: whatever goes wrong in between, the slide ends and the feed takes touches again
+  try { startIncoming(dir); } catch (e) { errNote('starting the next video', e); }
+  CRUMB('lift end');
   setTrack(dir > 0 ? -H : H, true, ms);
-  afterTransition(() => { animating = false; commitAdvance(dir); }, ms);
+  afterTransition(() => { animating = false;
+    try { commitAdvance(dir); }
+    catch (e) { errNote('turning to the next video', e); try { buildAllSlots(); setTrack(0, false); scheduleCurrentPlayer(0); } catch (x) {} } }, ms);
 }
 function endDrag(e) {
   if (!dragging) return;
@@ -2807,9 +2875,9 @@ const DIAG = (() => {
   const K = (k) => get().k[k] || (get().k[k] = { n: 0, err: 0, sw: 0, ms: [], msT: [], mt: [], last: [] });
   const push = (a, x, max) => { a.push(Math.round(x)); if (a.length > max) a.splice(0, a.length - max); };
   const q = (a, f) => { if (!a || !a.length) return null; const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * f))]; };
-  const save = () => { if (!dirty || !d) return; dirty = false; try { localStorage.setItem(KEY, JSON.stringify(d)); } catch (e) {} };
+  const save = () => { if (!dirty || !d) return; dirty = false; CRUMB('log save start'); try { localStorage.setItem(KEY, JSON.stringify(d)); } catch (e) {} CRUMB('log save end'); };
   setInterval(save, 15000); document.addEventListener('visibilitychange', () => { if (document.hidden) save(); }); window.addEventListener('pagehide', save);
-  function note(id, what, ms, kind) { const x = get(); x.log.push([Date.now(), String(id || '').slice(-6), what, ms == null ? '' : Math.round(ms), kind || '']); if (x.log.length > 250) x.log.splice(0, x.log.length - 250); dirty = true; }
+  function note(id, what, ms, kind) { const x = get(); x.log.push([Date.now(), String(id || '').slice(-6), what, ms == null ? '' : Math.round(ms), kind || '']); if (x.log.length > 800) x.log.splice(0, x.log.length - 800); dirty = true; }      // v92: 800 (was 250): the upload had been failing on the phone since Dec 16 and four days of use had pushed the older lines out
   // one load = from handing the link to a player until its first picture
   function loadStart(v, id, kind, role) {
     const ld = v._ld = { t0: performance.now(), id, kind, role, T: TOUCH.was(id), end: 0, far: kind === 'lo' && HERE.far(id) }; v._dk = kind;
@@ -3137,11 +3205,13 @@ function warmAhead() {
 function loadWarm(w, id, role) {
   const r = cacheGet(id); const pk = r && pickLink(id, r); if (!pk) return;
   if (!w.v) { if (!vpool.length) return; w.v = vpool.pop(); warmHolder().appendChild(w.v); }
+  CRUMB('load ahead start');
   const v = w.v; w.id = id; v.muted = true; v._url = pk.url; v.src = pk.url; DIAG.loadStart(v, id, pk.kind, role); try { v.load(); v.playbackRate = 1; } catch (e) {}
   _lastPrimeAt = Date.now();
   const settle = () => { if (w.v === v && v._url === pk.url) { try { v.pause(); if (v.currentTime > 0.4) v.currentTime = 0; } catch (e) {} readySound(v, () => w.v === v && v._url === pk.url); } };   // if no picture was reported it ran on: back to the start (v76: and its sound on while it waits)
   const p = v.play(); if (p) p.catch(() => {});
   onFrame(v, settle); setTimeout(settle, 2500);
+  CRUMB('load ahead end');
 }
 function warmOf(id) { return WARMS.find(w => w.v && w.id === String(id)) || null; }
 function startsAhead() { if (!STARTS.ok()) return []; const ids = [], n = STARTS.depth();      // v47: the next ones in the direction of travel, then the one behind
@@ -3237,7 +3307,7 @@ function revealWhenPainted(el, v){
   }
 }
 function acquireVideo(){ return vpool.pop() || newVideo(); }
-function releaseVideo(v){ if(!v) return; v._url=''; v._ld=null; try{ v.pause(); v.muted=true; v.preservesPitch=false; v.webkitPreservesPitch=false; v.playbackRate=1; v.removeAttribute('src'); v.load(); }catch(e){} if(v.parentNode) v.parentNode.removeChild(v); if(vpool.length<5) vpool.push(v); }
+function releaseVideo(v){ if(!v) return; CRUMB('player let go start'); v._url=''; v._ld=null; try{ v.pause(); v.muted=true; v.preservesPitch=false; v.webkitPreservesPitch=false; v.playbackRate=1; v.removeAttribute('src'); v.load(); }catch(e){} if(v.parentNode) v.parentNode.removeChild(v); if(vpool.length<5) vpool.push(v); CRUMB('player let go end'); }
 
 // Called SYNCHRONOUSLY from the tap that opens the feed (a real user gesture),
 // so the feed can start with sound ON. We pre-create the pooled <video>
@@ -3429,7 +3499,7 @@ window.addEventListener('pagehide', pauseForBackground);
 window.addEventListener('pageshow', () => { if (!document.hidden) _bg = false; });
 DIAG.note('', 'app opened, v' + APP_VERSION);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { pauseForBackground(); DIAG.note('', 'left the app'); return; } _bg = false; DIAG.note('', 'back in the app'); const el = slotEls['0'];
+  if (document.hidden) { pauseForBackground(); DIAG.note('', 'left the app'); CRUMB('left the app'); return; } _bg = false; DIAG.note('', 'back in the app'); CRUMB('back in the app'); const el = slotEls['0'];
   if (!el || !el._vid || el.dataset.userPaused === 'true' || !document.getElementById('feed').classList.contains('open')) return;
   const v = el._vid; if (!v.paused) return;
   const p = v.play(); if (p) p.catch(()=>{});
@@ -3492,7 +3562,7 @@ function mountSlot(el, active){
     if (!pk) { if (r.src === 'tt' && !_ttDead.has(String(id))) { _ttDead.add(String(id)); mountSlot(el, active); return; } throw new Error('no link'); }
     upgradePoster(el, r.poster);
     if (r.images) mountPhotos(el, r.images);
-    if(v._url!==pk.url || !v.src){ media.classList.remove('is-playing'); el._revealTok=(el._revealTok||0)+1; v._url=pk.url; v.src=pk.url; DIAG.loadStart(v, id, pk.kind, (active || slotEls['0']===el) ? 'on screen' : 'neighbour'); try{v.load(); v.playbackRate=1;}catch(e){} resumePlace(v, id);
+    if(v._url!==pk.url || !v.src){ CRUMB('load start'); media.classList.remove('is-playing'); el._revealTok=(el._revealTok||0)+1; v._url=pk.url; v.src=pk.url; DIAG.loadStart(v, id, pk.kind, (active || slotEls['0']===el) ? 'on screen' : 'neighbour'); try{v.load(); v.playbackRate=1;}catch(e){} resumePlace(v, id); CRUMB('load end');
       if (el._dg && !el._dg.done && slotEls['0']===el) DIAG.note(id, el._dg.why === 'open' ? 'tap → link handed to the player' : 'swipe → link handed to the player', performance.now() - el._dg.t0, pk.kind); }
     el._vidId=id;
     if (el._official) { if (el._offPlaying) return; removeOfficial(el); }   // v27: whichever starts first wins; if TikTok's player is already playing, this view stays on it
@@ -3527,6 +3597,7 @@ function pauseSlide(el){ if(el && el._vid){ el._vid.pause(); if(el._state===1) e
 // ~1/sec resolver. Prune the queue to just this neighbourhood so the rate budget
 // isn't wasted on videos already scrolled past.
 function syncSlots(){
+  CRUMB('neighbours start');
   const cur = slotEls['0'];
   if (cur) { const nx = feedList[curIndex + _travel]; STARTS.focus([cur.dataset.id, nx && nx.id]); }      // v49 (also after opening)
   // v60: while a drag has started the next video early, the one on screen stays muted (v37): don't turn its sound on
@@ -3550,6 +3621,7 @@ function syncSlots(){
   for(let d=2; d<=8; d++){ const it=feedList[curIndex+d]; if(it){ keep.add(it.id); prefetch(curIndex+d, 3+d); } }   // v4: links live 6 h, so look further ahead
   const back=feedList[curIndex-2]; if(back){ keep.add(back.id); prefetch(curIndex-2, 8); }
   pruneQueue(keep);
+  CRUMB('neighbours end');
 }
 
 // Native playback needs no polling; just a grace timer that surfaces a
@@ -4260,12 +4332,16 @@ const LOCALFIX = (() => { const base = (window.__FAVSHELL__ && typeof window.__F
    the finger (the touch's own time against the page's clock, compared with the usual difference seen this session). */
 const FREEZE = (() => { let last = performance.now(), vis = last, told = 0, base = Infinity, n = 0;
   const cur = () => { const f = document.getElementById('feed'); const el = f && f.classList.contains('open') && typeof slotEls !== 'undefined' ? slotEls['0'] : null; return el ? el.dataset.id : ''; };
-  document.addEventListener('visibilitychange', () => { vis = performance.now(); last = vis; });
+  // v92: a stop that ends as the app is left (Dec 23: he gave up after 10 s and left; the line was never written, because
+  // leaving reset the clock before the timer came round) is noted at that moment; both lines say what the page did last.
+  document.addEventListener('visibilitychange', () => { const now = performance.now(), gap = now - last;
+    if (document.hidden && gap > 1500 && now - vis > gap + 1000) DIAG.note(cur(), 'the page stood still (' + crumbTrail(5) + ')', gap);
+    vis = now; last = vis; });
   setInterval(() => { const now = performance.now(), gap = now - last; last = now;
-    if (gap > 1500 && !document.hidden && now - vis > gap + 1000) DIAG.note(cur(), 'the page stood still', gap); }, 250);
+    if (gap > 1500 && !document.hidden && now - vis > gap + 1000) DIAG.note(cur(), 'the page stood still (' + crumbTrail(5) + ')', gap); }, 250);
   document.addEventListener('touchstart', (e) => { const now = performance.now(), d = now - e.timeStamp; if (!(d > -1000 && d < 120000)) return;
     n++; if (d < base) base = d; const late = d - base;
-    if (n > 5 && late > 600 && now - vis > late + 1000 && now - told > 2000) { told = now; DIAG.note(cur(), 'a touch reached the page late', late); } }, { capture: true, passive: true });
+    if (n > 5 && late > 600 && now - vis > late + 1000 && now - told > 2000) { told = now; DIAG.note(cur(), 'a touch reached the page late (' + crumbTrail(6) + ')', late); } }, { capture: true, passive: true });
   return { get base() { return base; }, get n() { return n; } }; })();
 const DIAGSEND = (() => {
   // v62 (Dec 2): ntfy.sh allows 250 messages a day per internet address (phone and Mac together; GET /v1/account shows it),
@@ -4273,7 +4349,7 @@ const DIAGSEND = (() => {
   // a send at most every 5 min (and on leaving), phone-test results in fewer parts, and 30 min of quiet after a refusal.
   const SENT = 'gallery-diag-sent', MAX = 3800; let quietUntil = 0;
   const base = () => window.__diagRelay || (window.__officialBase ? null : 'https://ntfy.sh/');
-  let busy = false, last = 0, lastHead = '', keyP = null;
+  let busy = false, last = 0, lastHead = '', keyP = null, failNoted = 0;
   const raw = () => { try { const k = localStorage.getItem('lib-key'); return k ? Uint8Array.from(atob(k), c => c.charCodeAt(0)) : null; } catch (e) { return null; } };
   const sha = async (label, r) => new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array([...new TextEncoder().encode(label), ...r])));
   const hex = (u) => Array.from(u, b => b.toString(16).padStart(2, '0')).join('');
@@ -4319,7 +4395,8 @@ const DIAGSEND = (() => {
       }
       if (same !== lastHead) { const body = await seal(k, Object.assign({ head: head.slice(0, 6000) }, meta)); if (body.length <= MAX) await post(k, body, leaving); lastHead = same; }
       last = Date.now();
-    } catch (e) { last = Date.now(); /* offline or the relay refused: the same events go next time (v62: not before the next turn) */ }
+    } catch (e) { last = Date.now(); /* offline or the relay refused: the same events go next time (v62: not before the next turn) */
+      if (Date.now() - failNoted > 6 * 3600e3) { failNoted = Date.now(); DIAG.note('', 'the log could not be sent: ' + String((e && e.message) || e).slice(0, 80)); } }      // v92: nothing had arrived from the phone since Dec 16 and the log did not say why
     finally { busy = false; }
   }
   setTimeout(() => send(false), 8000);                                    // what the last session left (its events are still in the log)
