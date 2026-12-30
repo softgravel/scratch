@@ -244,14 +244,6 @@
   @keyframes scrubwait { from { background-position:-60% 0; } to { background-position:160% 0; } }
   @keyframes fadein { from { opacity:0; } to { opacity:1; } }
   .slide-media.is-playing img { opacity:0; pointer-events:none; }
-  /* v93: inside the app (0.9.17+) a video whose copy is on the phone is played by the app's own player, which sits UNDER
-     the page: while such a feed is open the page is see-through there and draws only names, captions, buttons and bars.
-     A slide the page plays itself (no copy here, a photo post) stays black and covers the app's player. */
-  html.nf-open, html.nf-open body, html.nf-open #feed, html.nf-open #stage { background:transparent; }
-  html.nf-open #home, html.nf-open #gridView { visibility:hidden; }
-  html.nf-open .slide { background:#000; }
-  html.nf-open .slide.nf, html.nf-open .slide.nf .slide-media { background:transparent; }
-  .slide.nf .status-badge { display:none; }
   .slide-media iframe { position:absolute; inset:0; width:100%; height:100%; border:0; z-index:1; }
   .slide-media video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:#0b0b0b; z-index:1; pointer-events:none; }
 
@@ -471,7 +463,7 @@ window.__hushOn = () => { if (window.__hush) return 'already'; window.__hush = t
 };
 (() => { let on = false; try { on = /[?&]hush=1(&|$)/.test(location.search) || sessionStorage.getItem('hush') === '1'; if (on) sessionStorage.setItem('hush', '1'); } catch (e) {}
   if (on) window.__hushOn(); })();
-var APP_VERSION = 93, APP_BUILT = 'Dec 29 4:28 PM';   // stamped by _dev/tools/release.py
+var APP_VERSION = 94, APP_BUILT = 'Dec 30 1:34 AM';   // stamped by _dev/tools/release.py
 
 /* ============================================================
    DATA
@@ -648,7 +640,7 @@ document.getElementById('shufFresh').onclick = () => { SH.fresh = { served: [], 
 document.getElementById('shufUnseen').onclick = () => { if (SH.mode === 'unseen') SH.unseen = { served: [], pos: 0 }; openShuffle('unseen'); };
 // "Watched" = about 2 s of play. Shuffle views and other views are recorded separately.
 setInterval(() => {
-  const el = slotEls['0'], sv = el && (el._vid || el._nfp); if (!sv || sv.paused || document.hidden || el._seenMarked) return;
+  const el = slotEls['0']; if (!el || !el._vid || el._vid.paused || document.hidden || el._seenMarked) return;
   el._played = (el._played || 0) + 0.5;
   if (el._played >= 2) { el._seenMarked = true; (feedMode === 'shuffle' ? SH.s : SH.a)[el.dataset.id] = Date.now(); saveSH(); }
 }, 500);
@@ -1601,103 +1593,21 @@ function shellSay(m) { try { const p = window.webkit.messageHandlers.favshell.po
 const _crumbs = [];
 function CRUMB(t) { _crumbs.push([performance.now(), t]); if (_crumbs.length > 14) _crumbs.shift(); if (shellWatch()) shellSay({ op: 'crumb', t: String(t) }); }
 function crumbTrail(n) { const now = performance.now(); return _crumbs.slice(-(n || 5)).map(c => c[1] + ' ' + Math.round(now - c[0]) + ' ms before').join(', '); }
-let _placeList = null, _placeLen = -1, _placeA = 0, _placeB = 0, _placeMode = '', _placeNat = '';
+let _placeList = null, _placeLen = -1, _placeA = 0, _placeB = 0, _placeMode = '';
 function PLACE(closed) {
-  const nf = NF.can();
-  if (!shellWatch() && !nf) return;
+  if (!shellWatch()) return;
   try {
-    if (closed || curIndex < 0 || !feedList.length || !document.getElementById('feed').classList.contains('open')) { _placeList = null; NF.closed(); shellSay({ op: 'place', closed: true }); return; }
-    const el = slotEls['0'], v = el && (el._vid || el._nfp), t = (v && (el._nf || el._vidId === el.dataset.id) && v.currentTime > 0.3) ? v.currentTime : 0;
+    if (closed || curIndex < 0 || !feedList.length || !document.getElementById('feed').classList.contains('open')) { _placeList = null; shellSay({ op: 'place', closed: true }); return; }
+    const el = slotEls['0'], v = el && el._vid, t = (v && el._vidId === el.dataset.id && v.currentTime > 0.3) ? v.currentTime : 0;
     const m = { op: 'place', i: curIndex, t: t, sound: !desiredMuted && audioUnlocked, at: Date.now() };
-    const natKey = nf ? NF.key() : '';
-    if (_placeList !== feedList || _placeLen !== feedList.length || _placeMode !== feedMode || _placeNat !== natKey || curIndex < _placeA + 5 && _placeA > 0 || curIndex > _placeB - 6 && _placeB < feedList.length) {
-      _placeList = feedList; _placeLen = feedList.length; _placeMode = feedMode; _placeNat = natKey;
+    if (_placeList !== feedList || _placeLen !== feedList.length || _placeMode !== feedMode || curIndex < _placeA + 5 && _placeA > 0 || curIndex > _placeB - 6 && _placeB < feedList.length) {
+      _placeList = feedList; _placeLen = feedList.length; _placeMode = feedMode;
       _placeA = Math.max(0, curIndex - 150); _placeB = Math.min(feedList.length, curIndex + 250);
       m.ids = feedList.slice(_placeA, _placeB).map(i => String(i.id)); m.off = _placeA; m.label = feedLabel; m.mode = feedMode;
-      if (nf) m.nat = m.ids.map(id => NF.takes(id) ? '1' : '0').join('');
     }
-    if (nf) { const r = stage.getBoundingClientRect(); m.nf = 1; m.gen = NF.gen; m.seq = NF.seq; m.n = feedList.length; m.rect = [r.left, r.top, r.width, r.height]; }
-    shellSay(m); if (nf) NF.opened();
+    shellSay(m);
   } catch (e) {}
 }
-/* v93. The phone's own log, Dec 23-29 2026 (v92, every copy on the phone): of 184 swipes 23 were slow (0.2 to 1 s) or
-   landed on a video not loaded yet, mostly quick swipes and swipes back. Loading a copy takes this page's player
-   110-180 ms (9 in 10 within 250-360 ms, a few over 1 s) and only a few players can be kept loaded; and a swipe is this
-   page's own work, so it stops whenever the page does. Inside the app (0.9.17+, __FAVSHELL__.nativeFeed) a video with a
-   copy on the phone is therefore played by the APP's own player, under the page, and the app follows and decides the
-   swipe itself. This page's part:
-   - PLACE also tells the app the stage's rectangle and which videos have a copy here; such a slide ('nf') gets no
-     <video>: it is see-through and keeps its names, caption, buttons and scrub bar;
-   - the page still follows the finger with its own slides, but in such a feed the outcome of a drag is the app's
-     (NF.turn: direction, duration, the index it is on now), for every slide; a page out of step is put on the app's index;
-   - a tap (pause), a hold (2x), the scrub bar and the sound button are passed to the app (op 'nf'); the app reports
-     time and state back (NF.st), a player ready to show (NF.rdy), a start (NF.ran), a copy it could not play (NF.miss:
-     that video is the page's again, as before).
-   Outside the app, with an older app, or with window.__nfOff set, nothing here runs and the page plays as in v92. */
-const NF = (() => {
-  const S = window.__FAVSHELL__ || {};
-  const can = () => !!(S.nativeFeed && !window.__nfOff && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.favshell);
-  let gen = 0, seq = 0, live = false, pending = [], waitT = 0, safeT = 0, runs = 0, missed = 0, jumps = 0;
-  const st = new Map(), rdy = new Set(), bad = new Set();
-  const say = (m) => { m.op = 'nf'; shellSay(m); };
-  const mine = (id) => { if (!can() || bad.has(id) || !HERE.has(id) || isGone(id)) return false; const c = cacheGet(id); return !(c && c.images); };
-  // a video this page is already playing itself (its copy arrived while it was on a slide) stays with the page until that slide lets it go
-  const held = () => ['-1', '0', '1'].map(k => slotEls[k]).filter(e => e && !e._nf && e._vid && String(e._vidId) === String(e.dataset.id)).map(e => String(e.dataset.id));
-  const takes = (id) => { id = String(id); return mine(id) && held().indexOf(id) < 0; };
-  const key = () => HERE.n + '/' + bad.size + '/' + held().filter(mine).join(',');
-  const slidesOf = (id) => ['-1', '0', '1'].map(k => slotEls[k]).filter(e => e && e._nf && String(e.dataset.id) === String(id));
-  const now = (s) => (s.paused || !(s.d > 0)) ? s.t : (s.t + (performance.now() - s.at) / 1000 * s.rate) % s.d;
-  function seek(id, t, rough) { const s = st.get(id); if (s) { s.t = t; s.at = performance.now(); } say({ cmd: 'seek', id: id, t: t, rough: !!rough }); }
-  function paused(id, on) { const s = st.get(id); if (s) { s.t = now(s); s.at = performance.now(); s.paused = on; } say({ cmd: 'paused', id: id, on: on }); }
-  // what the scrub bar, the 'watched' mark and the remembered place read and ask of a slide's player
-  function player(el) { const id = String(el.dataset.id);
-    return { get duration() { const s = st.get(id); return s ? s.d : 0; },
-      get currentTime() { const s = st.get(id); return s ? now(s) : 0; }, set currentTime(t) { seek(id, t, false); }, fastSeek(t) { seek(id, t, true); },
-      get paused() { const s = st.get(id); return !s || s.paused; }, pause() { paused(id, true); }, play() { paused(id, false); return null; } }; }
-  function mount(el, active) { const id = String(el.dataset.id), media = el.querySelector('.slide-media');
-    if (!el._nf) { el._nf = true; el.classList.add('nf'); el._nfp = player(el); }
-    el._state = 1; if (media) { media.classList.remove('resolving', 'needs-tap', 'buffering'); if (rdy.has(id)) media.classList.add('is-playing'); }
-    if (active) { el._wantPlay = true; if (media && el.dataset.userPaused !== 'true') media.classList.remove('paused');
-      setTimeout(() => { if (el._nf && slotEls['0'] === el && media) media.classList.add('is-playing'); }, 250); }      // (its still picture never stays over a video that plays)
-  }
-  function unmount(el) { if (!el._nf) return; el._nf = false; el._nfp = null; el.classList.remove('nf'); }
-  function toggle(el, media) { const id = String(el.dataset.id);
-    if (el.dataset.userPaused !== 'true') { el.dataset.userPaused = 'true'; el._state = 2; media.classList.add('paused'); paused(id, true); }
-    else { delete el.dataset.userPaused; el._state = 1; media.classList.remove('paused'); paused(id, false); } }
-  function rate(el, r) { const id = String(el.dataset.id), s = st.get(id); if (s) { s.t = now(s); s.at = performance.now(); s.rate = r; } say({ cmd: 'rate', id: id, r: r }); }
-  function sound() { if (live) say({ cmd: 'sound', on: !desiredMuted && audioUnlocked }); }
-  function fresh() { gen = 1 + Math.floor(Math.random() * 2e9); seq = 0; pending = []; st.clear(); rdy.clear(); clearTimeout(waitT); clearTimeout(safeT); if (can()) opened(); else closed(); }      // (called as a feed opens: its slides are built knowing whose they are)
-  function opened() { if (live) return; live = true; document.documentElement.classList.add('nf-open'); }
-  function closed() { if (!live) return; live = false; pending = []; clearTimeout(waitT); clearTimeout(safeT); document.documentElement.classList.remove('nf-open'); }
-  // the page is not where the app is: its slides are built afresh on the app's index
-  function jump(i) { i = Math.max(0, Math.min(feedList.length - 1, i)); if (i === curIndex || curIndex < 0) return; jumps++;
-    if (animating && _animDone) _animDone(); animating = false; curIndex = i; buildAllSlots(); setTrack(0, false); scheduleCurrentPlayer(0); }
-  function flush() { clearTimeout(waitT); clearTimeout(safeT); const q = pending; pending = [];
-    q.forEach(v => { if (curIndex < 0) return;
-      if (animating && _animDone) _animDone();
-      if (!v.dir) { earlyStop(); setTrack(0, true, 180); if (v.i !== curIndex) jump(v.i); }
-      else if (curIndex + v.dir === v.i && v.i >= 0 && v.i < feedList.length) slideTo(v.dir, v.ms);
-      else jump(v.i); }); }
-  // from the app: how the drag ended (dir 0: no change), over how many ms, the index the app is on now, its count of turns
-  function turn(dir, ms, i, n) { if (!live) return; seq = n; pending.push({ dir: dir, ms: ms, i: i });
-    if (!dragging) flush(); else { clearTimeout(safeT); safeT = setTimeout(() => { if (pending.length) { dragging = false; flush(); } }, 300); } }
-  // the finger left this page's stage after a drag: the app's word decides; if none comes, back in place and ask where it is
-  function lifted() { if (pending.length) { flush(); return; }
-    clearTimeout(waitT); waitT = setTimeout(() => { if (!live || dragging || pending.length) return; if (!animating) { earlyStop(); setTrack(0, true, 180); } where(); }, 450); }
-  function where() { try { Promise.resolve(window.webkit.messageHandlers.favshell.postMessage({ op: 'nf', cmd: 'where' })).then(r => { if (live && r && r.open && r.seq >= seq && !dragging && !pending.length) { seq = r.seq; if (r.i !== curIndex) jump(r.i); } }).catch(() => {}); } catch (e) {} }
-  function hold() { if (live) say({ cmd: 'hold' }); }
-  function stIn(id, t, d, p, r) { id = String(id); st.set(id, { t: t, d: d, paused: !!p, rate: r || 1, at: performance.now() }); if (st.size > 40) st.delete(st.keys().next().value);
-    const el = slotEls['0']; if (el && el._nf && String(el.dataset.id) === id && el.dataset.userPaused !== 'true' && !el._scrubbing) { const m = el.querySelector('.slide-media'); if (m) m.classList.toggle('paused', !!p && !document.hidden); } }
-  function rdyIn(id) { id = String(id); rdy.add(id); if (rdy.size > 60) rdy.delete(rdy.values().next().value); slidesOf(id).forEach(e => { const m = e.querySelector('.slide-media'); if (m) m.classList.add('is-playing'); }); }
-  function ran(id, ms, ready, why) { runs++; DIAG.nf(String(id), ms, !!ready, String(why)); }
-  function miss(id) { id = String(id); missed++; bad.add(id); slidesOf(id).forEach(e => { unmount(e); const m = e.querySelector('.slide-media'); if (m) m.classList.remove('is-playing'); mountSlot(e, slotEls['0'] === e); }); _placeNat = ''; PLACE(); }
-  return { can, takes, key, mount, unmount, toggle, rate, sound, fresh, opened, closed, turn, lifted, hold, st: stIn, rdy: rdyIn, ran, miss,
-    get gen() { return gen; }, get live() { return live; },
-    // how many of the app's turns this page has taken in: only said when its index shows them all (not while a slide runs or an outcome waits)
-    get seq() { return (animating || dragging || pending.length) ? -1 : seq; }, get info() { return { live: live, gen: gen, seq: seq, runs: runs, missed: missed, jumps: jumps, bad: bad.size, pending: pending.length }; } };
-})();
-// a touch that is not the feed's (a sheet, a button, the scrub bar, a photo post's pictures): the app's swipe lets go of it
-document.addEventListener('pointerdown', (e) => { if (!NF.live) return; const t = e.target; if (!t || !t.closest || !t.closest('#stage') || t.closest('.rail, .scrub, .photos')) NF.hold(); }, true);
 setInterval(() => { if (curIndex >= 0 && !document.hidden) PLACE(); }, 2000);
 // The page was restarted by the app while a feed was open (it had stopped answering): open the same feed on the same video.
 function resumeFromShell() {
@@ -1740,7 +1650,7 @@ let holdTimer = null, ffTimer = null, holding = false;
 // there even after its player was released. Cleared when a feed is opened (a new session).
 const resumeAt = new Map();
 function rememberPlace(el) {
-  const v = el && (el._vid || el._nfp); if (!v || (!el._nf && el._vidId !== el.dataset.id)) return;
+  const v = el && el._vid; if (!v || el._vidId !== el.dataset.id) return;
   const t = v.currentTime; if (t > 0.3 && v.duration > 0) resumeAt.set(el.dataset.id, t); else resumeAt.delete(el.dataset.id);
 }
 function resumePlace(v, id) {
@@ -1770,7 +1680,7 @@ function layoutSlots() {
 }
 
 function openFeed(list, label, startIndex) {
-  feedMode = 'list'; paintShuffleBar(); resumeAt.clear(); NF.fresh();
+  feedMode = 'list'; paintShuffleBar(); resumeAt.clear();
   // v53: videos TikTok reports deleted are left out of the feed (they were the only misses in the best night run, ~1 in 10
   // swipes); the grid still shows them, marked, and a tapped one still opens. Shuffle already left them out.
   { const at = list[Math.max(0, Math.min(startIndex || 0, list.length - 1))];
@@ -2035,7 +1945,6 @@ function commitAdvance(dir) {
   DIAG.left(left);
   removeOfficial(left);   // v27: never keep a TikTok player off screen (iOS can't resume it; TikTok throttles extra players)
   if (left && left._vid) { try { left._vid.pause(); left._primedSrc = left._vid.src; } catch (e) {} rememberPlace(left); }
-  else if (left && left._nf) rememberPlace(left);
   ['-1','0','1'].forEach(k => { if (slotEls[k]) slotEls[k].dataset.slot = k; });
   layoutSlots();
   setTrack(0, false);
@@ -2271,10 +2180,10 @@ function playWithSound(el, v, gesture) {
   else v.addEventListener('timeupdate', unmute, { once: true });
   setTimeout(unmute, 700);                         // never leave it muted if no frame is reported
 }
-function slideTo(dir, msGiven) {
+function slideTo(dir) {
   const H = stageHeight();
   const remaining = Math.max(0, H - Math.abs(dragDY));
-  const ms = msGiven > 0 ? msGiven : Math.round(Math.max(130, Math.min(260, remaining / Math.max(Math.abs(dragVel), 2.4))));
+  const ms = Math.round(Math.max(130, Math.min(260, remaining / Math.max(Math.abs(dragVel), 2.4))));
   animating = true;
   CRUMB(dir === 1 ? 'lift forward start' : 'lift back start');
   // v92: whatever goes wrong in between, the slide ends and the feed takes touches again
@@ -2294,7 +2203,6 @@ function endDrag(e) {
   const H = stageHeight();
   // a tap: little movement, short time → toggle play/pause (or the name / caption / hashtag's own action)
   if (!dragMoved && dt < 400) { earlyStop(); setTrack(0, false); if (!overlayTap(dragStartEl)) toggleCurrent(); return; }
-  if (NF.live) { if (!dragMoved) { earlyStop(); setTrack(0, true, 180); } else NF.lifted(); return; }      // v93: the app followed this drag and says how it ended (NF.turn)
   if (performance.now() - lastMoveT > 90) dragVel = 0;          // the finger stopped before lifting
   const far = Math.abs(dragDY) > H * 0.18;
   const flick = Math.abs(dragVel) > 0.35 && Math.abs(dragDY) > 24 && (dragVel < 0) === (dragDY < 0);
@@ -2303,9 +2211,7 @@ function endDrag(e) {
   else { earlyStop(); setTrack(0, true, 180); }   // snap back
 }
 stage.addEventListener('pointerup', endDrag);
-stage.addEventListener('pointercancel', () => { const was = dragging; dragging = false; _stageGestureEnd = Date.now(); clearTimeout(holdTimer); earlyStop(); if (holding) stopFF();
-  if (NF.live && was && dragMoved) { NF.lifted(); return; }
-  setTrack(0, true, 180); });
+stage.addEventListener('pointercancel', () => { dragging = false; _stageGestureEnd = Date.now(); clearTimeout(holdTimer); earlyStop(); if (holding) stopFF(); setTrack(0, true, 180); });
 
 function afterTransition(fn, ms) {
   let done = false;
@@ -2325,7 +2231,6 @@ function toggleCurrent() {
     el.classList.remove('unavailable-slide'); delete thumbCache[el.dataset.id]; cacheDirty = true;
     const sb = media.querySelector('.status-badge'); if (sb) sb.innerHTML = '<div class="spinner"></div>';
   }
-  if (el._nf) { NF.toggle(el, media); return; }                 // v93: the app's player
   const v = el._vid;
   if (media.classList.contains('needs-tap') || !v) {
     // Manual recovery: re-resolve and try again. Clear any cached-but-dead URL.
@@ -2427,9 +2332,7 @@ const FFAUX = {
 let _ffCheck = null;
 function ffNudge(v) { try { v.currentTime = v.currentTime + 0.02; const p = v.play(); if (p) p.catch(()=>{}); } catch (e) {} }
 function startFF() {
-  const el = slotEls['0'];
-  if (el && el._nf) { holding = true; el.querySelector('.slide-media').classList.add('ffwd'); NF.rate(el, 2); return; }      // v93: the app's player (it keeps the pitch itself)
-  if (!el || !el._vid || el._official) return;   // v27: TikTok's player has no 2x
+  const el = slotEls['0']; if (!el || !el._vid || el._official) return;   // v27: TikTok's player has no 2x
   const v = el._vid; holding = true;
   el.querySelector('.slide-media').classList.add('ffwd');
   if (v.paused && el.dataset.userPaused !== 'true') { const p = v.play(); if (p) p.catch(()=>{}); }
@@ -2452,7 +2355,6 @@ function stopFF() {
   if (ffTimer) { clearInterval(ffTimer); ffTimer = null; }
   const el = slotEls['0']; if (!el) return;
   el.querySelector('.slide-media').classList.remove('ffwd');
-  if (el._nf) { NF.rate(el, 1); return; }
   const v = el._vid; if (!v) return;
   // v45 (Ian, Nov 21: 'when switching back from 2x to normal speed, the video jumps back a bit'). iPhone cable runs (Nov 21,
   // one video, 2 s holds, every frame recorded): with pitch correction on, changing ONLY the speed made the picture jump
@@ -2536,7 +2438,6 @@ function buildSlide(item, i) {
     const cur = slotEls['0'];
     if (cur && cur._vid) { cur._vid.muted = desiredMuted; if (!desiredMuted) { const p = cur._vid.play(); if (p) p.catch(()=>{}); } }
     ['-1','1'].forEach(k => { const s = slotEls[k]; if (s && s._vid) { s._vid.muted = true; s._vid.pause(); } });
-    NF.sound();
     document.querySelectorAll('.mute-btn').forEach(syncMuteBtn);
   };
   // Tapping the caption expands/collapses it (long descriptions are clamped).
@@ -2678,7 +2579,7 @@ function feedDropCurrent(id) {
   if (curIndex >= feedList.length) curIndex = feedList.length - 1;
   else if (i < curIndex) curIndex--;
   if (feedMode === 'shuffle') { const ss = SH[SH.mode]; ss.served = feedList.map(x => x.id); ss.pos = curIndex; saveSH(); }
-  buildAllSlots(); setTrack(0, false); scheduleCurrentPlayer(120); PLACE();
+  buildAllSlots(); setTrack(0, false); scheduleCurrentPlayer(120);
 }
 
 // keep slot heights correct across rotation / resize
@@ -3000,11 +2901,7 @@ const DIAG = (() => {
   // tried only after 9 s; the Mac reached the same videos in 0.2-0.9 s, so a long wait on one link is not worth it.
   const hedgeMs = () => { const m = q(K('ttd').mt.concat(K('ttr').mt), 0.5); return Math.max(1200, Math.min(2500, m ? m * 3 : 1200)); };
   // one start = from the tap or the finger lifting until the picture moves
-  // v93: a start by the app's own player, timed by the app (from the lift, or from the feed's opening)
-  function nf(id, ms, ready, why) { const open = why !== 'swipe', o = get()[open ? 'open' : 'sw']; o.n++; push(o.ms, ms, 60); if (!open && ready) o.ready++;
-    note(id, (open ? 'opened' : 'swiped to') + " (the app's player" + (open ? '' : ready ? ', ready at the lift' : ', not loaded yet') + ')', ms, 'nf'); }
   function arm(el, why) { if (!el) return; const c = cacheGet(el.dataset.id); if (c && c.images) { el._dg = null; return; }     // photo posts have no moving picture to time
-    if (el._nf || (NF.live && NF.takes(el.dataset.id))) { el._dg = null; return; }                 // (timed by the app: nf)
     const v = el._vid, m = !!(v && el._vidId === el.dataset.id);
     el._dg = { t0: performance.now(), why, done: 0, ready: m ? v.readyState : -1, moving: m && !v.paused && v.readyState >= 3 }; if (m) watch(el, v); }
   function watch(el, v) { const g = el && el._dg; if (!g || g.done || g.w === v) return; g.w = v;
@@ -3036,7 +2933,7 @@ const DIAG = (() => {
   function share() { save(); const f = new File([text()], 'favorites-diagnostics-v' + APP_VERSION + '.txt', { type: 'text/plain' });
     if (navigator.canShare && navigator.canShare({ files: [f] })) { navigator.share({ files: [f] }).catch(e => { if (!e || e.name !== 'AbortError') toast('The phone did not open the share sheet'); }); return; }
     const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); }
-  return { note, nf, loadStart, loadEnd, bad, faster, timing(kind, ms) { push(K(kind).mt, ms, 20); }, hedgeMs, arm, watch, left, stalled, touched, summary, text, share, data: get, reset() { d = blank(); dirty = true; save(); } };
+  return { note, loadStart, loadEnd, bad, faster, timing(kind, ms) { push(K(kind).mt, ms, 20); }, hedgeMs, arm, watch, left, stalled, touched, summary, text, share, data: get, reset() { d = blank(); dirty = true; save(); } };
 })();
 // Which of a video's links to hand to the player. `tried` = kinds already tried on this slide.
 let _pickN = 0;
@@ -3299,7 +3196,7 @@ function warmAhead() {
   if (_primeOff) { dropWarm(); return; }                 // its player goes back to the pool for the slides
   if (!document.getElementById('feed').classList.contains('open')) return;
   const want = [];
-  [2, 3].forEach(d => { const it = feedList[curIndex + d * _travel]; if (!it) return; const id = String(it.id), r = cacheGet(id); if (r && !r.images && !isGone(id) && !HERE.far(id) && !(NF.live && NF.takes(id))) want.push(id); });      // v88: not one whose copy is on the Mac only
+  [2, 3].forEach(d => { const it = feedList[curIndex + d * _travel]; if (!it) return; const id = String(it.id), r = cacheGet(id); if (r && !r.images && !isGone(id) && !HERE.far(id)) want.push(id); });      // v88: not one whose copy is on the Mac only
   // a player already holding a wanted video keeps it (after a swipe, the one three ahead is now two ahead); the others take the rest
   const n1 = feedList[curIndex + _travel], next = n1 ? String(n1.id) : null;      // and one that is now the next video waits for its slide to take it
   const free = WARMS.filter(w => want.indexOf(w.id) < 0 && w.id !== next);
@@ -3318,9 +3215,9 @@ function loadWarm(w, id, role) {
 }
 function warmOf(id) { return WARMS.find(w => w.v && w.id === String(id)) || null; }
 function startsAhead() { if (!STARTS.ok()) return []; const ids = [], n = STARTS.depth();      // v47: the next ones in the direction of travel, then the one behind
-  for (let d = 1; d <= n; d++) { const it = feedList[curIndex + d * _travel]; if (it && !(NF.live && NF.takes(it.id))) ids.push(String(it.id)); }
-  const back = feedList[curIndex - _travel]; if (back && !(NF.live && NF.takes(back.id))) ids.push(String(back.id)); return STARTS.prepare(ids); }
-function touchAhead() { const cov = startsAhead(); const ahead = []; for (let d = 2; d <= 8; d++) { const it = feedList[curIndex + d * _travel]; if (it && !warmOf(it.id) && cov.indexOf(String(it.id)) < 0 && !(NF.live && NF.takes(it.id))) ahead.push(String(it.id)); } TOUCH.feed(ahead); }
+  for (let d = 1; d <= n; d++) { const it = feedList[curIndex + d * _travel]; if (it) ids.push(String(it.id)); }
+  const back = feedList[curIndex - _travel]; if (back) ids.push(String(back.id)); return STARTS.prepare(ids); }
+function touchAhead() { const cov = startsAhead(); const ahead = []; for (let d = 2; d <= 8; d++) { const it = feedList[curIndex + d * _travel]; if (it && !warmOf(it.id) && cov.indexOf(String(it.id)) < 0) ahead.push(String(it.id)); } TOUCH.feed(ahead); }
 // v34: real TikTok is swiped in bursts (Ian's screen recording, Nov 17: 37 swipes in 24 s, often 0.3 s apart) and
 // still shows a moving picture after most of them. Until v33 the next videos were prepared only once the feed had
 // rested 250 ms, which never happens inside a burst (measured at that pace on the real network: 22 of 26 videos
@@ -3553,26 +3450,25 @@ function bindScrub(el) {
   const bar = el.querySelector('.scrub'), fill = el.querySelector('.scrub-fill'), time = el.querySelector('.scrub-time');
   let raf = 0, want = -1, wasPlaying = false;
   const ratioAt = (e) => { const r = el.querySelector('.scrub-track').getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))); };
-  const apply = () => { raf = 0; const v = el._vid || el._nfp; if (!v || !(v.duration > 0) || want < 0) return;
+  const apply = () => { raf = 0; const v = el._vid; if (!v || !(v.duration > 0) || want < 0) return;
     const t = want * v.duration; try { if (v.fastSeek && Math.abs(t - v.currentTime) > 2) v.fastSeek(t); else v.currentTime = t; } catch (e) {}
     fill.style.width = (want * 100) + '%'; time.innerHTML = fmtTime(t) + ' <span>/ ' + fmtTime(v.duration) + '</span>'; };
   const move = (e) => { want = ratioAt(e); if (!raf) raf = requestAnimationFrame(apply); };
   bar.addEventListener('pointerdown', (e) => {
-    e.stopPropagation(); const v = el._vid || el._nfp; if (!v || !(v.duration > 0)) return;
+    e.stopPropagation(); const v = el._vid; if (!v || !(v.duration > 0)) return;
     el._scrubbing = true; el.classList.add('scrubbing'); bar.classList.add('active'); wasPlaying = !v.paused; v.pause();
     try { bar.setPointerCapture(e.pointerId); } catch (err) {}
     move(e);
   });
   bar.addEventListener('pointermove', (e) => { if (el._scrubbing) { e.stopPropagation(); move(e); } });
   const end = (e) => { if (!el._scrubbing) return; e.stopPropagation(); el._scrubbing = false; want = -1; el.classList.remove('scrubbing'); bar.classList.remove('active');
-    const v = el._vid || el._nfp; if (v && wasPlaying && slotEls['0'] === el) { const p = v.play(); if (p) p.catch(()=>{}); } };
+    const v = el._vid; if (v && wasPlaying && slotEls['0'] === el) { const p = v.play(); if (p) p.catch(()=>{}); } };
   bar.addEventListener('pointerup', end); bar.addEventListener('pointercancel', end);
 }
 // One light loop moves the bar of the video on screen.
 (function scrubLoop() {
   const el = slotEls['0'];
-  const sv = el && (el._vid || el._nfp);
-  if (sv && !el._scrubbing && sv.duration > 0) { const f = el._scrubFill || (el._scrubFill = el.querySelector('.scrub-fill')); if (f) f.style.width = (sv.currentTime / sv.duration * 100) + '%'; }
+  if (el && el._vid && !el._scrubbing && el._vid.duration > 0) { const f = el._scrubFill || (el._scrubFill = el.querySelector('.scrub-fill')); if (f) f.style.width = (el._vid.currentTime / el._vid.duration * 100) + '%'; }
   requestAnimationFrame(scrubLoop);
 })();
 // v4: coming back to the app resumes the video (if the phone refuses, the pause icon shows so a tap is obviously needed).
@@ -3632,8 +3528,6 @@ function mountSlot(el, active){
   if(!el || el.classList.contains('unavailable-slide')) return;
   const media=el.querySelector('.slide-media'); if(!media) return;
   const id=el.dataset.id;
-  if (NF.live && NF.takes(id)) { if (el._vid) { releaseVideo(el._vid); el._vid = null; el._vidId = null; media.classList.remove('has-player'); } NF.mount(el, active); return; }      // v93: the app's player shows it
-  if (el._nf) NF.unmount(el);
   if(!el._vid){ const w=takeWarm(id); el._vid=w||acquireVideo(); media.appendChild(el._vid); media.classList.add('has-player');
     if(w){ el._vidId=id; el._primedSrc=w.src; resumePlace(w, id); } }   // v32: the video kept loaded two ahead arrives with its data and first picture
   const v=el._vid;
@@ -3685,7 +3579,6 @@ function mountSlot(el, active){
 function unmountSlot(el){
   if(!el) return;
   rememberPlace(el);
-  NF.unmount(el);
   if(el._playGrace){ clearTimeout(el._playGrace); el._playGrace=null; }
   removeOfficial(el);
   if(el._vid){ releaseVideo(el._vid); el._vid=null; el._vidId=null; }
@@ -3739,7 +3632,7 @@ function ensurePlaying(el){
   delete el.dataset.userPaused;
   if(el._playGrace) clearTimeout(el._playGrace);
   el._playGrace=setTimeout(()=>{
-    if(slotEls['0']!==el || el.dataset.userPaused==='true' || el._state===1 || el._scrubbing || el._official || el._silent || el._nf) return;
+    if(slotEls['0']!==el || el.dataset.userPaused==='true' || el._state===1 || el._scrubbing || el._official || el._silent) return;
     const v=el._vid;
     if(v && v.paused){ v.muted=desiredMuted||!audioUnlocked; const p=v.play(); if(p)p.catch(()=>{}); }
     if(el._state!==1 && media) media.classList.add('needs-tap');
@@ -3749,7 +3642,6 @@ function ensurePlaying(el){
 // Set mute on the current video — called from the mute-button tap (a real
 // gesture) so unmuting sticks on iOS.
 function applySound(el){
-  if (el && el._nf) { NF.sound(); return; }
   if(!el || !el._vid) return;
   if (FFAUX.on && FFAUX.v === el._vid) { FFAUX.prevMuted = desiredMuted; if (desiredMuted) stopFF(); return; }      // v82: during a 2x hold the picture stays silenced
   el._vid.muted=desiredMuted; el._muted=el._vid.muted;
@@ -4415,8 +4307,7 @@ const HERE = (() => { const S = window.__FAVSHELL__ || {}; let set = (S.platform
   window.__hereSoon = soon; document.addEventListener('visibilitychange', () => { if (!document.hidden) soon(); }); setTimeout(refresh, 2500);
   // a copy exists, but on the Mac, not on this phone (not known -> false: everything as before)
   const far = (id) => !!set && !window.__noFar && !!LOCAL.url(id) && !set.has(String(id));
-  const has = (id) => !!set && set.has(String(id));     // v93: its copy is on this phone
-  return { far, has, refresh, soon, get n() { return set ? set.size : -1; }, get asks() { return asks; } }; })();
+  return { far, refresh, soon, get n() { return set ? set.size : -1; }, get asks() { return asks; } }; })();
 /* v87 (Dec 6 2026). Found on Ian's phone at 4:45 PM: after the native app had been in the background for 2.5 h, EVERY copy
    on the phone failed to load (refused in ~6 ms; the app's loopback server had lost its socket without noticing), each
    address was marked dead for the session, and the feed played from live links instead (slow) until the app was restarted.
